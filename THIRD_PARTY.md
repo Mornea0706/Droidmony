@@ -19,6 +19,7 @@ The app shows the full list with all texts under Settings › Licenses, from `ap
 | HarmonyOS Sans, the lettering in the header and the preview (outlines; the font itself is not included) | `docs/header.svg`, `docs/social.svg` and `.png` | HarmonyOS Sans Fonts License Agreement, Huawei Device Co., Ltd. |
 | Headers of musl, Linux (Adreno's and Mali's drivers among them), Vulkan, GCC's libstdc++, zlib and zstd | `tools/sysroot.sh` | MIT; GPL 2.0 with the syscall note; Apache 2.0; GPL 3.0 with the runtime library exception; Zlib; BSD 3-Clause |
 | Jetpack Compose, AndroidX, Kotlin and what they bring | Gradle | Apache 2.0 |
+| Shizuku API (`dev.rikka.shizuku:api`, `provider`) | Gradle | MIT, Copyright (c) 2021 RikkaApps |
 | Gradle Wrapper | `gradle/wrapper/` | Apache 2.0 |
 
 Nothing in this repository comes from a HUAWEI firmware.

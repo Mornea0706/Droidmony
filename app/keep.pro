@@ -1,5 +1,10 @@
 -dontobfuscate
 -keepclasseswithmembers class moe.n4tsu.ash.** { native <methods>; }
 -keep class moe.n4tsu.ash.Main { *; }
+-keep class moe.n4tsu.ash.PrivilegedService { *; }
+-keep class moe.n4tsu.ash.IPrivilegedService { *; }
+-keep class moe.n4tsu.ash.IPrivilegedService$** { *; }
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }
 -keep interface moe.n4tsu.ash.Image$Ear { *; }
 -keepclassmembers class * implements moe.n4tsu.ash.Image$Ear { boolean at(long, java.lang.String); }

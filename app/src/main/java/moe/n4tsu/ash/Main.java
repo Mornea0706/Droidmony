@@ -12,7 +12,7 @@ import java.util.*;
 /** Starts HarmonyOS' init in the runtime (libmsh.so, an ordinary program in the app's library folder) and shows its screen (libscreen.so). */
 public class Main extends Activity implements SurfaceHolder.Callback, View.OnTouchListener {
   static { System.loadLibrary("screen"); System.loadLibrary("cam"); }
-  static native int listen(long magic); static native void surface(Object surface, int w, int h, int hz, int dpi, int panelW, int panelH, int rotation); static native long frames(); static native int asleep(); static native int brightness(); static native void cameras(String look); static native void forget(); static native void lies(int degrees); static native long hold(boolean asleep); static native void shot(long held, int[] to, int w, int h); static native long pulse(); static native void unseen(boolean on); static native int vibNext(int[] out, int cap); static native void senCatalog(int[] types, float[] ranges, float[] res, float[] powers, int[] minUs, int[] maxUs, int count); static native int senNext(int[] out); static native void senEvent(int type, long ts, int acc, float v0, float v1, float v2, float v3, int count);
+  static native int listen(long magic); static native void surface(Object surface, int w, int h, int hz, int dpi, int panelW, int panelH, int rotation); static native long frames(); static native int asleep(); static native int brightness(); static native void cameras(String look); static native void forget(); static native void lies(int degrees); static native long hold(boolean asleep); static native void shot(long held, int[] to, int w, int h); static native long pulse(); static native void unseen(boolean on); static native int vibNext(int[] out, int cap); static native void senCatalog(int[] types, float[] ranges, float[] res, float[] powers, int[] minUs, int[] maxUs, int count); static native int senNext(int[] out); static native void senEvent(int type, long ts, int acc, float v0, float v1, float v2, float v3, int count); static native int wifiNext(byte[] out);
   static android.content.Context appCtx;
   static int torch(int cam, float level) {
     try {
@@ -129,6 +129,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     if (want.isEmpty()) answered.countDown(); else { getPreferences(0).edit().putBoolean("asked", true).putBoolean("asked.camera", true).putBoolean("asked.mic", true).putBoolean("asked.notes", true).apply(); requestPermissions(want.toArray(new String[0]), 1); }
     vibStart();
     sensorsInit();
+    wifiStart();
     go(); }
   final java.util.concurrent.CountDownLatch answered = new java.util.concurrent.CountDownLatch(1); public void onRequestPermissionsResult(int c, String[] p, int[] r) { answered.countDown(); }
   /** The last picture, small, for the list of containers: made when HarmonyOS' screen is left, goes to sleep or is switched off, never in between. */
@@ -538,5 +539,23 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     t.setDaemon(true);
     t.start();
   }
-  protected void onDestroy() { super.onDestroy(); if (isFinishing()) { senStopAll(); if (senThread != null) { senThread.quitSafely(); senThread = null; } if (vibDev != null) try { vibDev.cancel(); } catch (RuntimeException e) { } if (monitor != null) monitor.end(); Running.end(this); synchronized (Main.class) { turn++; } if (init != null) init.destroyForcibly(); if (helper != null) helper.destroyForcibly(); left(true); android.os.Process.killProcess(android.os.Process.myPid()); } }
+  static volatile boolean wifiOn;
+  static String cstr(byte[] b, int off, int max) { int n = 0; while (n < max && b[off + n] != 0) n++; return new String(b, off, n, java.nio.charset.StandardCharsets.UTF_8); }
+  void wifiStart() {
+    synchronized (Main.class) { if (wifiOn) return; wifiOn = true; }
+    Thread t = new Thread(() -> {
+      byte[] b = new byte[124];
+      while (true) {
+        if (wifiNext(b) < 124) continue;
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int op = bb.getInt(0), sec = bb.getInt(4);
+        String ssid = cstr(b, 8, 33), bssid = cstr(b, 41, 18), psk = cstr(b, 59, 65);
+        Main m = now; Net n = m != null ? m.net : net;
+        if (n != null) n.handleWifiCmd(op, sec, ssid, bssid, psk);
+      }
+    }, "msh-wifi-cmd");
+    t.setDaemon(true);
+    t.start();
+  }
+  protected void onDestroy() { super.onDestroy(); if (isFinishing()) { senStopAll(); ShizukuBridge.unbind(); if (senThread != null) { senThread.quitSafely(); senThread = null; } if (vibDev != null) try { vibDev.cancel(); } catch (RuntimeException e) { } if (monitor != null) monitor.end(); Running.end(this); synchronized (Main.class) { turn++; } if (init != null) init.destroyForcibly(); if (helper != null) helper.destroyForcibly(); left(true); android.os.Process.killProcess(android.os.Process.myPid()); } }
 }

@@ -2,9 +2,13 @@ package moe.n4tsu.ash;
 import android.content.*; import android.net.*; import android.net.wifi.*; import android.telephony.*; import java.io.*; import java.net.*;
 /** What Android knows about the connection, for HarmonyOS: run/net (addresses and kind of connection, read by runtime/net.cc), /dev/msh/wifi (read by drivers/wifi) and /dev/msh/sim. */
 class Net {
-  final File run, out; final Context c; final ConnectivityManager cm; LinkProperties lp; NetworkCapabilities nc; String wifi = ""; final boolean pc; volatile droidmony.Settings conf;
+  final File run, out; final Context c; final ConnectivityManager cm; final WifiManager wm; LinkProperties lp; NetworkCapabilities nc; String wifi = "", scanText = ""; final boolean pc; volatile droidmony.Settings conf;
+  final java.util.concurrent.ExecutorService wifiExec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "msh-wifi"); t.setDaemon(true); return t; });
+  final BroadcastReceiver scanRx = new BroadcastReceiver() { public void onReceive(Context ctx, Intent i) { wifiExec.execute(() -> publishScan(false)); } };
   Net(Context c, File run, File out, boolean pc, droidmony.Settings conf) { this.pc = pc; this.conf = conf; this.c = c; this.run = run; this.out = out; out.mkdirs();
-    cm = c.getSystemService(ConnectivityManager.class); try { android.net.Network n = cm.getActiveNetwork(); lp = cm.getLinkProperties(n); nc = cm.getNetworkCapabilities(n); save(); } catch (Exception e) { android.util.Log.w("msh", "network", e); }
+    cm = c.getSystemService(ConnectivityManager.class); wm = c.getSystemService(WifiManager.class); try { android.net.Network n = cm.getActiveNetwork(); lp = cm.getLinkProperties(n); nc = cm.getNetworkCapabilities(n); save(); } catch (Exception e) { android.util.Log.w("msh", "network", e); }
+    try { c.registerReceiver(scanRx, new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION), Context.RECEIVER_EXPORTED); } catch (Exception e) { android.util.Log.w("msh", "wifi scan receiver", e); }
+    wifiExec.execute(() -> publishScan(false));
     ConnectivityManager.NetworkCallback cb = Build() ? new CB(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) : new CB(0); cm.registerDefaultNetworkCallback(cb); try { first.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { } } // only the callback is told the network's name
   static final String UNKNOWN = "Android Wi-Fi"; final java.util.concurrent.CountDownLatch first = new java.util.concurrent.CountDownLatch(1);
   static boolean Build() { return android.os.Build.VERSION.SDK_INT >= 31; }
@@ -41,4 +45,83 @@ class Net {
   /** Makes HarmonyOS know the network Android is on, as if someone had typed its password there, so that it joins by itself. The password written here is a made-up one: Android does not tell the real one, and drivers/wifi needs none. */
   synchronized void known(File f) throws IOException { if (wifi.isEmpty()) return; f.getParentFile().mkdirs(); /* new data: init finds the folder there */ String h = hex(ssid); String old = f.exists() ? new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8) : ""; if (old.toLowerCase().contains("hexssid=" + h + "\n")) return; if (!ssid.equals(UNKNOWN)) old = old.replaceAll("(?s)\\[WifiDeviceConfig_\\d+\\] \\{(?:(?!\\n\\}).)*?HexSsid=" + hex(UNKNOWN) + "\\n.*?\\n\\}\\n", ""); int n = old.split("\\[WifiDeviceConfig_", -1).length;
     String k = key(), e = "    "; boolean open = k.equals("NONE") || k.equals("OWE"); Main.put(f, old + "[WifiDeviceConfig_" + n + "] {\n" + e + "<WifiDeviceConfig>\n" + e + "version=-1\n" + e + "instanceId=0\n" + e + "uid=1000\n" + e + "bssid=" + bssid + "\n" + e + "userSelectBssid=\n" + e + "ssid=" + ssid.replaceAll("[;#]", "_") + "\n" + e + "HexSsid=" + h + "\n" + e + "hiddenSSID=0\n" + e + "keyMgmt=" + k + "\n" + e + "isAllowAutoConnect=1\n" + e + "preSharedKey=" + (open ? "" : "msh-no-password") + "\n" + e + "wepTxKeyIndex=0\n" + e + "</WifiDeviceConfig>\n\n}\n"); }
+  /** Refreshes /dev/msh/wifi_scan from Android's nearby Wi-Fi scan results (using Shizuku when authorized, else standard WifiManager). */
+  void publishScan(boolean trigger) {
+    if (!droidmony.WifiScan.INSTANCE.live(conf)) {
+      if (!scanText.isEmpty() || !new File(out, "wifi_scan").exists()) { scanText = ""; write(out, "wifi_scan", ""); }
+      return;
+    }
+    boolean shizuku = ShizukuBridge.isReady();
+    if (trigger) {
+      if (shizuku) ShizukuBridge.cmdWifi("start-scan");
+      else if (wm != null) try { wm.startScan(); } catch (Throwable ignored) { }
+    }
+    java.util.ArrayList<droidmony.WifiScan.Ap> aps = new java.util.ArrayList<>();
+    if (wm != null) {
+      try {
+        java.util.List<ScanResult> res = wm.getScanResults();
+        if (res != null) for (ScanResult r : res) {
+          if (r == null || r.BSSID == null) continue;
+          String s = r.SSID == null ? "" : r.SSID;
+          if (s.startsWith("\"") && s.endsWith("\"") && s.length() >= 2) s = s.substring(1, s.length() - 1);
+          if (s.isEmpty()) continue;
+          int sec = droidmony.WifiScan.INSTANCE.secFromFlags(r.capabilities == null ? "" : r.capabilities);
+          int std = r.getWifiStandard();
+          aps.add(new droidmony.WifiScan.Ap(s, r.BSSID, r.frequency, r.level, sec, std));
+        }
+      } catch (Throwable ignored) { }
+    }
+    if (aps.isEmpty() && shizuku) {
+      ShizukuBridge.CmdResult r = ShizukuBridge.cmdWifi("list-scan-results");
+      if (r != null && r.getCode() == 0) aps.addAll(droidmony.WifiScan.INSTANCE.parseCmdScanResults(r.getOutput()));
+    }
+    String text = droidmony.WifiScan.INSTANCE.formatScan(aps);
+    if (!text.equals(scanText) || !new File(out, "wifi_scan").exists()) { scanText = text; write(out, "wifi_scan", text); }
+  }
+  /** Handles D_WIFI commands from HarmonyOS' Wi-Fi HAL / wpa (scan, connect, forget). */
+  void handleWifiCmd(int op, int sec, String targetSsid, String targetBssid, String psk) {
+    wifiExec.execute(() -> {
+      if (!droidmony.WifiScan.INSTANCE.live(conf)) return;
+      if (op == 1) {
+        publishScan(true);
+      } else if (op == 2 && targetSsid != null && !targetSsid.isEmpty()) {
+        String pass = "msh-no-password".equals(psk) ? "" : (psk == null ? "" : psk);
+        if (ShizukuBridge.isReady()) {
+          if (wm != null && !wm.isWifiEnabled()) ShizukuBridge.cmdWifi("set-wifi-enabled", "enabled");
+          java.util.ArrayList<String> args = new java.util.ArrayList<>();
+          args.add("connect-network");
+          args.add(targetSsid);
+          String secArg = droidmony.WifiScan.INSTANCE.cmdSecArg(sec);
+          args.add(secArg);
+          if (!"open".equals(secArg) && !"owe".equals(secArg) && !pass.isEmpty()) args.add(pass);
+          if (targetBssid != null && targetBssid.matches("(?i)^[0-9a-f]{2}(:[0-9a-f]{2}){5}$") && !"00:00:00:00:00:00".equals(targetBssid)) {
+            args.add("-b"); args.add(targetBssid);
+          }
+          ShizukuBridge.CmdResult r = ShizukuBridge.cmdWifi(args.toArray(new String[0]));
+          android.util.Log.i("msh", "wifi connect (shizuku) " + targetSsid + " -> " + (r == null ? "null" : r.getCode()));
+        } else {
+          try {
+            WifiNetworkSuggestion.Builder b = new WifiNetworkSuggestion.Builder().setSsid(targetSsid);
+            if (sec == 4 && !pass.isEmpty()) b.setWpa3Passphrase(pass);
+            else if (sec == 6) b.setIsEnhancedOpen(true);
+            else if (sec != 0 && !pass.isEmpty()) b.setWpa2Passphrase(pass);
+            java.util.ArrayList<WifiNetworkSuggestion> list = new java.util.ArrayList<>();
+            list.add(b.build());
+            Intent intent = new Intent(android.provider.Settings.ACTION_WIFI_ADD_NETWORKS);
+            intent.putParcelableArrayListExtra(android.provider.Settings.EXTRA_WIFI_NETWORK_LIST, list);
+            Main m = Main.now;
+            if (m != null) m.h.post(() -> { try { m.startActivity(intent); } catch (Throwable e) { android.util.Log.w("msh", "wifi add: " + e); } });
+            else { intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); c.startActivity(intent); }
+          } catch (Throwable e) { android.util.Log.w("msh", "wifi connect fallback: " + e); }
+        }
+      } else if (op == 4 && targetSsid != null && !targetSsid.isEmpty() && ShizukuBridge.isReady()) {
+        ShizukuBridge.CmdResult r = ShizukuBridge.cmdWifi("list-networks");
+        if (r != null && r.getCode() == 0) {
+          for (droidmony.WifiScan.SavedNet n : droidmony.WifiScan.INSTANCE.parseCmdNetworks(r.getOutput())) {
+            if (targetSsid.equals(n.getSsid())) ShizukuBridge.cmdWifi("forget-network", String.valueOf(n.getId()));
+          }
+        }
+      }
+    });
+  }
 }

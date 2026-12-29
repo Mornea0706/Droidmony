@@ -518,6 +518,8 @@
     <string name="limited_harmonyos_can_stop_with">受到限制。關閉螢幕後，HarmonyOS 可能會停止</string>
     <string name="limited_harmonyos_can_end_halfway">受到限制。HarmonyOS 可能會中途結束</string>
     <string name="name_of_the_wi_fi">Wi-Fi 名稱</string>
+    <string name="shizuku_not_installed">未安裝</string>
+    <string name="shizuku_not_running">未執行</string>
     <string name="all_in_androids_settings">在 Android 設定中檢視</string>
     <string name="about_droidmony">關於 Droidmony</string>
     <string name="runs_harmonyos_own_programs_as">Droidmony 將 HarmonyOS 原本的程式作為 Android 應用程式的普通程序執行，不使用虛擬機，也不需要在 Android 上取得 root 權限。韌體屬於 HUAWEI，不包含在應用程式中。本應用程式並非由 HUAWEI 開發或認可。</string>

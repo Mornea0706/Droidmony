@@ -17,6 +17,15 @@ import kotlinx.coroutines.*
 @Composable fun SettingsPage(open: (String) -> Unit) { val c = LocalContext.current; val l = LocalLive.current; var s by remember { mutableStateOf(Store.app(c)) }; val home = androidx.activity.compose.LocalActivity.current as? Home; val g = rememberLeave(); val v = remember { c.packageManager.getPackageInfo(c.packageName, 0).versionName ?: "" }
     val sizes by produceState(emptyMap<String, Long>(), l.devices.map { it.id }) { val m = LinkedHashMap<String, Long>(); for (d in l.devices) { m[d.id] = withContext(Dispatchers.IO) { Installer.size(c, Store.folder(c, d.id)) }; value = LinkedHashMap(m) } }
     val own = remember { Limits.maker(c) }; val yes = allowed(true); val no = allowed(false)
+    val shizukuVer = ShizukuBridge.version
+    LaunchedEffect(Unit) { ShizukuBridge.refresh(c) }
+    val shizukuStatus = remember(shizukuVer) { ShizukuBridge.status(c) }
+    val shizukuText = when (shizukuStatus) {
+        ShizukuBridge.Status.READY -> yes
+        ShizukuBridge.Status.NEEDS_PERMISSION -> no
+        ShizukuBridge.Status.NOT_RUNNING -> l.t(R.string.shizuku_not_running)
+        ShizukuBridge.Status.NOT_INSTALLED -> l.t(R.string.shizuku_not_installed)
+    }
     Page(t(R.string.settings), null, large = true) { p -> Column(p) {
         Surface(Modifier.fillMaxWidth(), RoundedCornerShape(36.dp), MaterialTheme.colorScheme.primaryContainer) { Box(Modifier.padding(24.dp)) { Head("Droidmony", t(R.string.version_settings, v), { Logo(64.dp) }) } }
         val scope = rememberCoroutineScope(); val new = l.updates.firstOrNull(); Group(t(R.string.update_droidmony)) {
@@ -32,7 +41,9 @@ import kotlinx.coroutines.*
             if (own != null) maker(l) { Limits.openMaker(c) }
             tap(R.drawable.ic_account_tree, l.t(R.string.limit_on_processes), if (g.processes) l.t(R.string.no_limit) else l.t(R.string.limited_harmonyos_can_end_halfway)) { open("processes") }
             tap(R.drawable.ic_notifications, l.t(R.string.notifications), if (g.note) yes else no) { if (g.note) Limits.details(c) else askNotes(home) }; tap(R.drawable.ic_camera, l.t(R.string.camera_and_microphone), if (g.media) yes else no) { if (g.media) Limits.details(c) else askMedia(home) }
-            tap(R.drawable.ic_wifi, l.t(R.string.name_of_the_wi_fi), if (g.wifi) yes else no) { if (g.wifi) Limits.details(c) else askWifi(home) }; tap(R.drawable.ic_settings, l.t(R.string.all_in_androids_settings)) { Limits.details(c) } }
+            tap(R.drawable.ic_wifi, l.t(R.string.name_of_the_wi_fi), if (g.wifi) yes else no) { if (g.wifi) Limits.details(c) else askWifi(home) }
+            tap(R.drawable.ic_bolt, l.t(R.string.shizuku), shizukuText) { when (shizukuStatus) { ShizukuBridge.Status.NEEDS_PERMISSION -> ShizukuBridge.requestPermission(); ShizukuBridge.Status.READY -> ShizukuBridge.refresh(c); else -> ShizukuBridge.openShizuku(c) } }
+            tap(R.drawable.ic_settings, l.t(R.string.all_in_androids_settings)) { Limits.details(c) } }
         Group(t(R.string.about_droidmony), t(R.string.runs_harmonyos_own_programs_as)) {
             tap(R.drawable.ic_license, l.t(R.string.licenses), "AGPL-3.0") { open("licenses") }
             tap(R.drawable.ic_restart_alt, l.t(R.string.go_through_the_setup_again)) { open("setup") } }

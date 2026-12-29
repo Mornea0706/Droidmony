@@ -554,6 +554,8 @@
     <string name="limited_harmonyos_can_stop_with">制限あり。画面を消すとHarmonyOSが止まることがあります</string>
     <string name="limited_harmonyos_can_end_halfway">制限あり。HarmonyOSが途中で終了することがあります</string>
     <string name="name_of_the_wi_fi">Wi-Fiの名前</string>
+    <string name="shizuku_not_installed">未インストール</string>
+    <string name="shizuku_not_running">未起動</string>
     <string name="all_in_androids_settings">Androidの設定で見る</string>
     <string name="about_droidmony">Droidmonyについて</string>
     <string name="runs_harmonyos_own_programs_as">HarmonyOS本来のプログラムを、Androidアプリの普通のプロセスとして動かします。仮想マシンもAndroidのroot化も使いません。ファームウェアはHUAWEIのもので、アプリには含まれません。HUAWEIが作成・承認したアプリではありません。</string>

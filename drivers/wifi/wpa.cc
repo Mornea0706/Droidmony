@@ -9,12 +9,16 @@
 extern "C" void WpaEventReport(const char*ifname,uint32_t event,void*data);
 #define PUB extern "C" __attribute__((visibility("default")))
 enum{ DISCONNECT=0,CONNECT=1,STATE=3,REJECT=5 }; enum{ OFF=0,INACTIVE=2,SCANNING=3,ASSOCIATING=5,ASSOCIATED=6,HANDSHAKE=7,COMPLETED=9 };
-struct Net{ bool used,enabled; char ssid[33],key[24]; }; static Net net[64]; static int want=-1,cur=-1,sock=-1; static bool have,stop; static Air now; static const char IF[]="wlan0";
+struct Net{ bool used,enabled; char ssid[33],bssid[18],key[24],psk[65]; }; static Net net[64]; static int want=-1,cur=-1,sock=-1; static bool have,stop; static Air now; static const char IF[]="wlan0";
 static pthread_mutex_t mu=PTHREAD_MUTEX_INITIALIZER;
 static void carrier(bool on){ int s=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0); struct{ char n[16]; int v; char pad[20]; } r={}; memcpy(r.n,IF,6); r.v=on; ioctl(s,0x89f0,&r); close(s); } // runtime/net.cc: the interface has a link
 static void state(int st,int id,const Air&a){ struct{ int st; uint8_t bssid[6]; int id; uint8_t ssid[132]; } e={}; e.st=st; e.id=id; memcpy(e.bssid,a.bssid,6); strcpy((char*)e.ssid,a.ssid); WpaEventReport(IF,STATE,&e); }
 static void lost(int reason,bool own){ if(cur<0)return; struct{ uint8_t bssid[6]; int why,own; } e={}; memcpy(e.bssid,now.bssid,6); e.why=reason; e.own=own; int id=cur; cur=-1; carrier(false); WpaEventReport(IF,DISCONNECT,&e); state(OFF,id,now); }
-static void join(int id){ Air a=air(); if(!a.on||strcmp(a.ssid,net[id].ssid)){ struct{ uint8_t bssid[6]; int code,timeout; } e={}; e.code=1; e.timeout=1; Air x={}; strcpy(x.ssid,net[id].ssid); state(ASSOCIATING,id,x); WpaEventReport(IF,REJECT,&e); state(OFF,id,x); return; }
+static int key_to_sec(const char*k){ if(!k||!*k)return 2; if(strstr(k,"NONE"))return 0; if(strstr(k,"OWE"))return 6; if(strstr(k,"SAE"))return 4; if(strstr(k,"EAP"))return 3; return 2; }
+static void join(int id){ Air a=air(); if(!a.on||strcmp(a.ssid,net[id].ssid)){ Air x={}; strcpy(x.ssid,net[id].ssid); state(ASSOCIATING,id,x); int sec=key_to_sec(net[id].key);
+    bool sent=wifi_send_cmd(WIFI_OP_CONNECT,sec,net[id].ssid,net[id].bssid,net[id].psk);
+    if(sent){ for(int tries=0;tries<60&&!stop;tries++){ usleep(250000); pthread_mutex_lock(&mu); int nw=want; pthread_mutex_unlock(&mu); if(nw!=-1)return; a=air(); if(a.on&&!strcmp(a.ssid,net[id].ssid))break; } }
+    if(!a.on||strcmp(a.ssid,net[id].ssid)){ struct{ uint8_t bssid[6]; int code,timeout; } e={}; e.code=1; e.timeout=1; WpaEventReport(IF,REJECT,&e); state(OFF,id,x); return; } }
   now=a; state(ASSOCIATING,id,a); usleep(20000); state(ASSOCIATED,id,a); state(HANDSHAKE,id,a); carrier(true); cur=id; state(COMPLETED,id,a); struct{ uint8_t bssid[6]; int id; } e={}; memcpy(e.bssid,a.bssid,6); e.id=id; WpaEventReport(IF,CONNECT,&e); }
 /// Does what was asked for and follows Android: events are sent from here, never from inside a command.
 static void*follow(void*){ for(int k=0;!stop;k++){ usleep(50000); pthread_mutex_lock(&mu); int w=want; want=-1; pthread_mutex_unlock(&mu); if(w==-2)lost(3,true); else if(w>=0){ if(cur>=0&&cur!=w)lost(3,true); if(cur!=w)join(w); }
@@ -24,20 +28,30 @@ static const char*lock(int s){ return s==0?"NONE":s==4?"SAE":s==3?"WPA2/IEEE 802
 static bool is(const char*&c,const char*w){ size_t n=strlen(w); if(strncmp(c,w,n)||(c[n]&&c[n]!=' '))return false; c+=n; while(*c==' ')c++; return true; }
 static int id_of(const char*c){ int i=atoi(c); return i>=0&&i<64&&net[i].used?i:-1; }
 static void unquote(char*o,size_t n,const char*v){ size_t l=strlen(v); if(l>=2&&*v=='"'&&v[l-1]=='"'){ v++; l-=2; if(l>=n)l=n-1; memcpy(o,v,l); o[l]=0; return; } size_t k=0; for(;k+1<n&&v[2*k]&&v[2*k+1];k++){ unsigned x; if(sscanf(v+2*k,"%2x",&x)!=1)break; o[k]=(char)x; } o[k]=0; }
-static int answer(const char*c,char*o,size_t n){ Air a=now; if(!strncmp(c,"IFNAME=",7)){ if(strncmp(c+7,"wlan0 ",6))return snprintf(o,n,"FAIL\n"); c+=13; }
+static void unquote_psk(char*o,size_t n,const char*v){ size_t l=strlen(v); if(l>=2&&*v=='"'&&v[l-1]=='"'){ v++; l-=2; } if(l>=n)l=n-1; memcpy(o,v,l); o[l]=0; }
+static bool is_wlan0_arg(const char*c){ return !strncmp(c,"wlan0",5)&&(!c[5]||c[5]==' '||c[5]=='\t'); }
+static int answer(const char*c,char*o,size_t n){ Air a=now; bool p2p=false;
+  if(!strncmp(c,"IFNAME=",7)){ c+=7; if(!strncmp(c,"wlan0 ",6))c+=6; else if(!strncmp(c,"p2p",3)){ const char*sp=strchr(c,' '); if(!sp)return snprintf(o,n,"FAIL\n"); p2p=true; c=sp+1; while(*c==' ')c++; } else return snprintf(o,n,"FAIL\n"); }
   if(is(c,"PING"))return snprintf(o,n,"PONG\n"); if(is(c,"TERMINATE")){ stop=true; return snprintf(o,n,"OK\n"); }
-  if(is(c,"INTERFACE_ADD")){ have=true; return snprintf(o,n,"OK\n"); } if(is(c,"INTERFACE_REMOVE")){ ask(-2); have=false; return snprintf(o,n,"OK\n"); }
+  if(is(c,"INTERFACE_ADD")){ if(is_wlan0_arg(c))have=true; return snprintf(o,n,"OK\n"); }
+  if(is(c,"INTERFACE_REMOVE")){ if(is_wlan0_arg(c)){ ask(-2); have=false; } return snprintf(o,n,"OK\n"); }
+  if(p2p){
+    if(is(c,"STATUS"))return snprintf(o,n,"wpa_state=INACTIVE\naddress=02:6d:73:68:00:02\np2p_device_address=02:6d:73:68:00:02\n");
+    if(is(c,"LIST_NETWORKS"))return snprintf(o,n,"network id / ssid / bssid / flags\n");
+    if(is(c,"SET")||is(c,"P2P_SET")||is(c,"P2P_FLUSH")||is(c,"P2P_SERVICE_FLUSH")||is(c,"P2P_SERV_DISC_EXTERNAL")||is(c,"P2P_CANCEL")||is(c,"P2P_STOP_FIND")||is(c,"SAVE_CONFIG"))return snprintf(o,n,"OK\n");
+    return snprintf(o,n,"FAIL\n");
+  }
   if(is(c,"STATUS")){ if(cur<0)return snprintf(o,n,"wpa_state=DISCONNECTED\naddress=02:6d:73:68:00:02\n"); return snprintf(o,n,"bssid=%02x:%02x:%02x:%02x:%02x:%02x\nfreq=%d\nssid=%s\nid=%d\nmode=station\npairwise_cipher=CCMP\ngroup_cipher=CCMP\nkey_mgmt=%s\nwpa_state=COMPLETED\naddress=02:6d:73:68:00:02\n",a.bssid[0],a.bssid[1],a.bssid[2],a.bssid[3],a.bssid[4],a.bssid[5],a.freq,a.ssid,cur,lock(a.sec)); }
   if(is(c,"SIGNAL_POLL")){ a=air(); return snprintf(o,n,"RSSI=%d\nLINKSPEED=%d\nNOISE=-95\nFREQUENCY=%d\nWIDTH=80 MHz\n",a.rssi,a.speed,a.freq); }
   if(is(c,"ADD_NETWORK")){ for(int i=0;i<64;i++)if(!net[i].used){ net[i]={}; net[i].used=true; return snprintf(o,n,"%d\n",i); } return snprintf(o,n,"FAIL\n"); }
-  if(is(c,"SET_NETWORK")){ int i=id_of(c); if(i<0)return snprintf(o,n,"FAIL\n"); if((c=strchr(c,' '))){ while(*c==' ')c++; if(is(c,"ssid"))unquote(net[i].ssid,33,c); else if(is(c,"key_mgmt")){ strncpy(net[i].key,c,23); net[i].key[23]=0; } } return snprintf(o,n,"OK\n"); }
+  if(is(c,"SET_NETWORK")){ int i=id_of(c); if(i<0)return snprintf(o,n,"FAIL\n"); if((c=strchr(c,' '))){ while(*c==' ')c++; if(is(c,"ssid"))unquote(net[i].ssid,33,c); else if(is(c,"key_mgmt")){ strncpy(net[i].key,c,23); net[i].key[23]=0; } else if(is(c,"psk")||is(c,"sae_password"))unquote_psk(net[i].psk,sizeof net[i].psk,c); else if(is(c,"bssid")){ strncpy(net[i].bssid,c,sizeof net[i].bssid-1); net[i].bssid[sizeof net[i].bssid-1]=0; } } return snprintf(o,n,"OK\n"); }
   if(is(c,"GET_NETWORK")){ int i=id_of(c); if(i<0||!(c=strchr(c,' ')))return snprintf(o,n,"FAIL\n"); while(*c==' ')c++; if(is(c,"ssid"))return snprintf(o,n,"\"%s\"",net[i].ssid); if(is(c,"key_mgmt"))return snprintf(o,n,"%s",net[i].key[0]?net[i].key:"NONE"); return snprintf(o,n,"*"); }
   if(is(c,"LIST_NETWORKS")){ int k=snprintf(o,n,"network id / ssid / bssid / flags\n"); for(int i=0;i<64&&k<(int)n-80;i++)if(net[i].used)k+=snprintf(o+k,n-k,"%d\t%s\tany\t%s\n",i,net[i].ssid,i==cur?"[CURRENT]":net[i].enabled?"":"[DISABLED]"); return k; }
   if(is(c,"SELECT_NETWORK")||is(c,"ENABLE_NETWORK")){ int i=id_of(c); if(i<0)return snprintf(o,n,"FAIL\n"); net[i].enabled=true; ask(i); return snprintf(o,n,"OK\n"); }
-  bool gone=is(c,"REMOVE_NETWORK"); if(gone||is(c,"DISABLE_NETWORK")){ bool all=!strncmp(c,"all",3); int i=all?-1:id_of(c); for(int k=0;k<64;k++)if(all||k==i){ if(k==cur)ask(-2); net[k].enabled=false; if(gone)net[k].used=false; } return snprintf(o,n,"OK\n"); }
+  bool gone=is(c,"REMOVE_NETWORK"); if(gone||is(c,"DISABLE_NETWORK")){ bool all=!strncmp(c,"all",3); int i=all?-1:id_of(c); for(int k=0;k<64;k++)if(all||k==i){ if(k==cur)ask(-2); if(gone&&!all&&net[k].used&&net[k].ssid[0])wifi_send_cmd(WIFI_OP_FORGET,0,net[k].ssid,"",""); net[k].enabled=false; if(gone)net[k].used=false; } return snprintf(o,n,"OK\n"); }
   if(is(c,"DISCONNECT")){ ask(-2); return snprintf(o,n,"OK\n"); }
   if(is(c,"RECONNECT")||is(c,"REASSOCIATE")){ if(cur<0)for(int i=0;i<64;i++)if(net[i].used&&net[i].enabled){ ask(i); break; } return snprintf(o,n,"OK\n"); }
-  if(is(c,"SCAN_RESULTS")){ a=air(); int k=snprintf(o,n,"bssid / frequency / signal level / flags / ssid\n"); if(a.on)k+=snprintf(o+k,n-k,"%02x:%02x:%02x:%02x:%02x:%02x\t%d\t%d\t[%s][ESS]\t%s\n",a.bssid[0],a.bssid[1],a.bssid[2],a.bssid[3],a.bssid[4],a.bssid[5],a.freq,a.rssi,a.sec==0?"ESS":a.sec==4?"WPA2-SAE-CCMP":"WPA2-PSK-CCMP",a.ssid); return k; }
+  if(is(c,"SCAN_RESULTS")){ Air aps[WIFI_MAX_APS]; int cnt=air_scan(aps,WIFI_MAX_APS); int k=snprintf(o,n,"bssid / frequency / signal level / flags / ssid\n"); for(int i=0;i<cnt&&k<(int)n-120;i++){ const Air&x=aps[i]; k+=snprintf(o+k,n-k,"%02x:%02x:%02x:%02x:%02x:%02x\t%d\t%d\t[%s][ESS]\t%s\n",x.bssid[0],x.bssid[1],x.bssid[2],x.bssid[3],x.bssid[4],x.bssid[5],x.freq,x.rssi,x.sec==0?"ESS":x.sec==4?"WPA2-SAE-CCMP":x.sec==6?"OWE-CCMP":"WPA2-PSK-CCMP",x.ssid); } return k; }
   if(is(c,"GET"))return is(c,"country")?snprintf(o,n,"CN"):snprintf(o,n,"FAIL\n"); if(is(c,"GET_CONNECTION_CAPABILITY"))return snprintf(o,n,"\n"); if(is(c,"GET_REQUIRE_PMF"))return snprintf(o,n,"%d\n",a.sec==4||a.sec==6);
   if(!strncmp(c,"P2P_",4)||!strncmp(c,"WPS_",4)||!strncmp(c,"GET_",4))return snprintf(o,n,"FAIL\n"); return snprintf(o,n,"OK\n"); }
 PUB int wpa_main(int argc,char**argv){ const char*path="/data/service/el1/public/wifi/sockets/wpa/wlan0"; for(int i=0;i<argc;i++)if(argv[i]&&!strncmp(argv[i],"-g@abstract:",12))path=argv[i]+12; // as the service starts it

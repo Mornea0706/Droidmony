@@ -215,6 +215,46 @@ class Tests {
         tap("Fn"); assertTrue(b.fn); tap("#+="); assertTrue(b.signs); assertEquals("", told())
     }
 
+    @Test fun wifiScan() {
+        val s = Settings()
+        assertTrue(WifiScan.live(s))
+        s[Settings.WIFI] = "Custom"; assertFalse(WifiScan.live(s)); s[Settings.WIFI] = ""
+        s[Settings.NET] = "cable"; assertFalse(WifiScan.live(s)); s[Settings.NET] = "auto"; assertTrue(WifiScan.live(s))
+
+        assertEquals(4, WifiScan.secFromFlags("[WPA2-PSK-CCMP][RSN-SAE+FT/SAE-CCMP][ESS]"))
+        assertEquals(6, WifiScan.secFromFlags("[RSN-OWE-CCMP][ESS]"))
+        assertEquals(3, WifiScan.secFromFlags("[WPA2-EAP-CCMP][ESS]"))
+        assertEquals(2, WifiScan.secFromFlags("[WPA2-PSK-CCMP][ESS]"))
+        assertEquals(0, WifiScan.secFromFlags("[ESS]"))
+        assertEquals("open", WifiScan.cmdSecArg(0)); assertEquals("owe", WifiScan.cmdSecArg(6))
+        assertEquals("wpa3", WifiScan.cmdSecArg(4)); assertEquals("wpa2", WifiScan.cmdSecArg(2))
+
+        val formatted = WifiScan.formatScan(listOf(
+            WifiScan.Ap("Weak", "aa:bb:cc:dd:ee:01", 2412, -80, 2, 4),
+            WifiScan.Ap("Strong", "AA:BB:CC:DD:EE:02", 5180, -45, 4, 6),
+            WifiScan.Ap("StrongDup", "aa:bb:cc:dd:ee:02", 5180, -60, 4, 6),
+            WifiScan.Ap("", "aa:bb:cc:dd:ee:03", 2437, -50, 0, 4),
+            WifiScan.Ap("BadMac", "invalid", 2437, -50, 0, 4),
+        ))
+        assertEquals("aa:bb:cc:dd:ee:02\t5180\t-45\t4\t6\tStrong\naa:bb:cc:dd:ee:01\t2412\t-80\t2\t4\tWeak\n", formatted)
+
+        val parsed = WifiScan.parseCmdScanResults("""
+            BSSID              Frequency      RSSI           Age(sec)     SSID                                 Flags
+            aa:bb:cc:dd:ee:10       5745       -52              0.123     My Home Wi-Fi                        [WPA2-PSK-CCMP][RSN-SAE-CCMP][ESS]
+            aa:bb:cc:dd:ee:11       2437       -71              0.456     Cafe Open                            [ESS]
+        """.trimIndent())
+        assertEquals(2, parsed.size)
+        assertEquals(WifiScan.Ap("My Home Wi-Fi", "aa:bb:cc:dd:ee:10", 5745, -52, 4, 5), parsed[0])
+        assertEquals(WifiScan.Ap("Cafe Open", "aa:bb:cc:dd:ee:11", 2437, -71, 0, 4), parsed[1])
+
+        val nets = WifiScan.parseCmdNetworks("""
+            Network Id      SSID                         Security type
+            0               My Home Wi-Fi                wpa2-psk
+            3               Guest                        open
+        """.trimIndent())
+        assertEquals(listOf(WifiScan.SavedNet(0, "My Home Wi-Fi", "wpa2-psk"), WifiScan.SavedNet(3, "Guest", "open")), nets)
+    }
+
     @Test fun licencesAreReadAndFlow() { val p = Licences.read("# x\n= @inside\nMesa|26|MIT|A, B|https://x|mesa.txt|@mesa\n\n= @libraries\n"); assertEquals(2, p.size); assertEquals("@inside", p[0].name); assertEquals("@mesa", p[0].list[0].about); assertEquals("mesa.txt", p[0].list.single().file); assertTrue(p[1].list.isEmpty())
         assertEquals(listOf("GNU GPL\nVersion 3", "The licenses for most software are designed to take away your freedom"), Licences.flow("      GNU GPL\n   Version 3\n\n  The licenses for most software are designed to take away your\nfreedom\n")) }
 }

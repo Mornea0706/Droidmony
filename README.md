@@ -83,3 +83,5 @@ The Android robot is reproduced or modified from work created and shared by Goog
 Droidmony was inspired by [iDroid](https://github.com/tiann/iDroid). Our heartfelt thanks to its authors.
 
 The port to Mali GPUs is by [adamk324](https://github.com/adamk324). It builds on Mesa's PanVK and on the patches of [panvk-kbase-android](https://github.com/zenithblue-oss/panvk-kbase-android) for Arm's kernel driver.
+
+Optional privileged bridging (such as system-level WLAN scanning and switching) uses RikkaApps' [Shizuku-API](https://github.com/RikkaApps/Shizuku-API), with [HSSkyBoy/Shizuku](https://github.com/HSSkyBoy/Shizuku) as the design reference and recommended Shizuku version.
