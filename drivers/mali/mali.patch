@@ -214,3 +214,35 @@ index 64b7169..502c873 100644
     nir_def *base = PAN_ARCH >= 9
                        ? nir_load_constant_base_ptr(b, 1, 64)
                        : load_sysval(b, common, 64, constant_data);
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -513,9 +513,14 @@
+    int host_coherent_not_cached_idx = -1;
+    int host_cached_not_coherent_idx = -1;
+ 
++   /* msh: report a bounded unified-memory heap (4 GiB) rather than 75% of all
++    * system RAM (~11.5 GiB on 16 GiB phones), so render_service and Skia size
++    * their GPU texture caches for a phone instead of treating half of RAM as
++    * dedicated graphics memory. */
+    const uint64_t heap_size =
+-      os_get_gpu_heap_size(instance->drirc.misc.heap_memory_percent,
+-                           &instance->drirc.misc.heap_memory_percent);
++      MIN2(os_get_gpu_heap_size(instance->drirc.misc.heap_memory_percent,
++                                &instance->drirc.misc.heap_memory_percent),
++           4ull << 30);
+ 
+    device->memory.heap_count = 1;
+    device->memory.heaps[0] = (VkMemoryHeap){
+@@ -1888,6 +1893,11 @@
+           *    heapBudget value must be non-zero for array elements less than
+           *    VkPhysicalDeviceMemoryProperties::memoryHeapCount."
+           */
++         /* msh: also keep the budget hint modest so budget-aware renderers
++          * do not grow caches to 90% of MemAvailable. Keep it >= usage. */
++         p->heapBudget[0] =
++            MIN2(p->heapBudget[0], MAX2(p->heapUsage[0], 3ull << 30));
++
+          for (unsigned i = 1; i < VK_MAX_MEMORY_HEAPS; i++) {
+             p->heapBudget[i] = 0;
+             p->heapUsage[i] = 0;
