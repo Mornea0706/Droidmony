@@ -45,7 +45,7 @@ class MemGuard {
             if (now - bootedAt < 25_000L) return
             val cooldown = if (lastPassEmpty) 60_000L else 20_000L
             if (now - lastTrimAt < cooldown) return
-            val pressure = (lastAvailMb in 1..2300) || (lastSwapPct >= 72L)
+            val pressure = (lastAvailMb in 1..2800) || (lastSwapPct >= 58L)
             val baseline = !bootTrimDone && now - bootedAt >= 30_000L
             if (!pressure && !baseline) return
             if (baseline) bootTrimDone = true
@@ -76,15 +76,17 @@ class MemGuard {
     }
 
     private fun doTrim(c: Context, id: String, pressure: Boolean) {
-        val r = Store.shell(c, id, "aa dump -a 2>/dev/null; echo __R_SEP__; aa dump -r 2>/dev/null", 18, 2 shl 20)
+        val r = Store.shell(c, id, "aa dump -a 2>/dev/null; echo __R_SEP__; aa dump -r 2>/dev/null; echo __M_SEP__; aa dump -l 2>/dev/null", 18, 2 shl 20)
         val txt = r.text
-        if (r.code != 0 || !txt.contains("__R_SEP__")) {
+        if (r.code != 0 || !txt.contains("__R_SEP__") || !txt.contains("__M_SEP__")) {
             android.util.Log.i("mshmem", "bg-trim skip: shell failed code=${r.code}")
             return
         }
         val parts = txt.split("__R_SEP__", limit = 2)
         val aPart = parts[0]
-        val rPart = parts[1]
+        val parts2 = parts[1].split("__M_SEP__", limit = 2)
+        val rPart = parts2[0]
+        val lPart = parts2.getOrElse(1) { "" }
         if (!aPart.contains("current mission lists") || !aPart.contains("AbilityRecord ID #") || !rPart.contains("AppRunningRecord")) {
             android.util.Log.i("mshmem", "bg-trim skip: incomplete aa dump")
             return
@@ -115,6 +117,20 @@ class MemGuard {
         for (m in bRe.findAll(aPart)) {
             val b = m.groupValues[1]
             if (SAFE_BUNDLE.matches(b) && b.contains('.')) knownBundles.add(b)
+        }
+        val missions = HashSet<String>()
+        if (lPart.contains("mission lists")) {
+            for (m in bRe.findAll(lPart)) {
+                val b = m.groupValues[1]
+                if (SAFE_BUNDLE.matches(b) && b.contains('.')) {
+                    missions.add(b)
+                    knownBundles.add(b)
+                }
+            }
+        }
+        if (lPart.isBlank() || (!lPart.contains("mission lists") && lPart.contains("error"))) {
+            android.util.Log.i("mshmem", "bg-trim skip: mission list unavailable")
+            return
         }
 
         val nmRe = Regex("process name \\[([^\\]]+)\\]")
@@ -161,7 +177,7 @@ class MemGuard {
         val now = SystemClock.elapsedRealtime()
         val candidates = ArrayList<Pair<String, Int>>()
         for ((b, fp) in foot) {
-            if (b in fg || b in keepAlive || b in nonReady) continue
+            if (b in fg || b in missions || b in keepAlive || b in nonReady) continue
             if (isProtected(b)) continue
             if (!pressure && b in connected) continue
             val q = quarantineUntil[b]
