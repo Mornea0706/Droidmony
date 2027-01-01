@@ -141,7 +141,44 @@ static int heap_alloc(u64 n){
   return ioctl(fd,_IOWR('H',0,HeapAlloc),&a)?-1:(int)a.fd;
 }
 static int ask_alloc(DMsg&m){ if(!up())return -1; int fd=-1; static Lock l; l.lock(); bool ok=d_send(X.s,m,D_HEAD,nullptr,0)&&d_recv(X.s,m,&fd)&&fd>=0; l.unlock(); return ok?fd:-1; }
-static int plain_alloc(u64 n){ int fd=heap_alloc(n); if(fd>=0)return fd; DMsg m; memset(&m,0,D_HEAD); m.type=D_PLAIN; m.size=(n+4095)&~4095ull; return ask_alloc(m); }
+// Pool plain dma-bufs by exact byte size per process (bounds the set of distinct physical dma-bufs that
+// render_service's Mali context retains). Only fds handed out by plain_alloc are tracked for pooling.
+struct PlainEnt { int fd; u64 size; };
+static PlainEnt plIdle[24]; static int plIdleN=0; static u64 plIdleBytes=0; static Lock plLock;
+static PlainEnt plLive[1024];
+static u64 plAllocN=0, plHitN=0;
+static void plain_pool_stats(u64*a,u64*b,u64*c,u64*d){ plLock.lock(); *a=plAllocN; *b=plHitN; *c=(u64)plIdleN; *d=plIdleBytes>>20; plLock.unlock(); }
+static void plain_pool_track(int fd,u64 n){
+  if(fd<=0)return;
+  plLock.lock();
+  bool has=false; for(int k=0;k<1024;k++) if(plLive[k].fd==fd){has=true;break;}
+  if(!has) for(int k=0;k<1024;k++) if(plLive[k].fd<=0){ plLive[k].fd=fd; plLive[k].size=n; break; }
+  plLock.unlock();
+}
+static int plain_alloc(u64 n){
+  u64 key=(n+4095)&~4095ull;
+  plLock.lock(); plAllocN++;
+  for(int i=0;i<plIdleN;i++) if(plIdle[i].size==key){
+    int fd=plIdle[i].fd; plIdle[i]=plIdle[--plIdleN]; plIdleBytes-=key; plHitN++;
+    plLock.unlock(); plain_pool_track(fd,key); return fd;
+  }
+  plLock.unlock();
+  int fd=heap_alloc(key);
+  if(fd<0){ DMsg m; memset(&m,0,D_HEAD); m.type=D_PLAIN; m.size=key; fd=ask_alloc(m); }
+  plain_pool_track(fd,key);
+  return fd;
+}
+// Returns 1 if fd is now owned by the idle pool (caller must not close); 0 means caller should close fd.
+static int plain_free_fd(int fd){
+  if(fd<=0)return 0;
+  plLock.lock();
+  u64 sz=0; bool found=false;
+  for(int k=0;k<1024;k++) if(plLive[k].fd==fd){ sz=plLive[k].size; plLive[k].fd=0; found=true; break; }
+  if(!found){ plLock.unlock(); return 0; }
+  if(plIdleN<24 && plIdleBytes+sz<=48ull*1048576ull){ plIdle[plIdleN++]={fd,sz}; plIdleBytes+=sz; plLock.unlock(); return 1; }
+  plLock.unlock();
+  return 0;
+}
 static int screen_alloc(u32 w,u32 h,u32 fmt,u64 usage,u32 stride,u64 size){ if(!d_screen(fmt,usage))return -1; DMsg m; memset(&m,0,D_HEAD); m.type=D_ALLOC; m.w=(int)w; m.h=(int)h; m.fmt=fmt; m.usage=usage; m.stride=stride; m.size=size; return ask_alloc(m); }
 static void screen_free(int fd,u32 fmt,u64 usage){ struct stat st; if(X.s<0||!d_screen(fmt,usage)||fstat(fd,&st))return; DMsg m; memset(&m,0,D_HEAD); m.type=D_FREE; m.seq=(u64)st.st_ino; d_send(X.s,m,D_HEAD,nullptr,0); }
 struct BufSync { u64 flags; }; static void cpu_sync(int fd,bool end){ BufSync s={3ull|(end?4:0)}; ioctl(fd,_IOW('b',0,BufSync),&s); }
