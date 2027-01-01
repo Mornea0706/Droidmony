@@ -27,7 +27,6 @@ class MemGuard {
     private var bootTrimDone = false
     private var trimming = false
     private val lastBundleTrim = HashMap<String, Long>()
-    private val bundleStrikes = HashMap<String, Int>()
     private val quarantineUntil = HashMap<String, Long>()
 
     fun tick(c: Context, id: String, run: File, booted: Boolean) {
@@ -110,6 +109,14 @@ class MemGuard {
             if (seg.contains("state #FOREGROUND") || seg.contains("app state #FOREGROUND")) fg.add(b)
         }
 
+        // `aa force-stop` needs a bundle name, never a process name (`bundle:ability` or `bundle.1`).
+        // Seed with ground-truth bundle names from aa dump -a, then map process names to the longest matching bundle.
+        val knownBundles = HashSet<String>()
+        for (m in bRe.findAll(aPart)) {
+            val b = m.groupValues[1]
+            if (SAFE_BUNDLE.matches(b) && b.contains('.')) knownBundles.add(b)
+        }
+
         val nmRe = Regex("process name \\[([^\\]]+)\\]")
         val stRe = Regex("state #(\\S+)")
         val pidRe = Regex("pid #(\\d+)")
@@ -117,7 +124,15 @@ class MemGuard {
         for (m in prRe.findAll(rPart)) {
             val seg = m.value
             val nm = nmRe.find(seg)?.groupValues?.get(1) ?: continue
-            val b = nm.substringBefore(':')
+            var b = mapBundle(nm, knownBundles)
+            if (b == null) {
+                val cand = nm.substringBefore(':').replace(NUM_SUFFIX, "")
+                if (SAFE_BUNDLE.matches(cand) && cand.contains('.')) {
+                    knownBundles.add(cand)
+                    b = cand
+                }
+            }
+            if (b == null) continue
             val st = stRe.find(seg)?.groupValues?.get(1) ?: "?"
             if (st == "FOREGROUND") {
                 fg.add(b)
@@ -130,7 +145,6 @@ class MemGuard {
         }
 
         val foot = HashMap<String, Int>()
-        val pidBase = HashMap<Int, String>()
         for (name in (File("/proc").list() ?: emptyArray())) {
             if (name.isEmpty() || !name[0].isDigit()) continue
             val pid = name.toIntOrNull() ?: continue
@@ -138,10 +152,8 @@ class MemGuard {
             if (cmd.isEmpty() || Fleet.runtimeRoot(cmd).isNullOrEmpty()) continue
             val w = cmd.split('\u0000')
             if (w.getOrNull(2)?.endsWith("/appspawn") != true) continue
-            val arg3 = w.getOrNull(3).orEmpty()
-            val base = arg3.substringBefore(':')
-            if (!base.startsWith("com.") || !SAFE_BUNDLE.matches(base)) continue
-            pidBase[pid] = base
+            val base = mapBundle(w.getOrNull(3).orEmpty(), knownBundles) ?: continue
+            if (!SAFE_BUNDLE.matches(base)) continue
             val s = readSmall("/proc/$pid/status") ?: continue
             if (pid in uiextPids || pid in fgPids) fg.add(base) else foot[base] = (foot[base] ?: 0) + (s[1] + s[3]).toInt()
         }
@@ -165,19 +177,49 @@ class MemGuard {
             return
         }
 
-        val shCmd = picked.joinToString("; ") { "aa force-stop $it >/dev/null 2>&1" }
-        val rr = Store.shell(c, id, shCmd, 25, 8192)
+        // `aa force-stop` exits 0 even on failure and Store.shell only reads stdout: capture `2>&1` per bundle
+        // and verify the success text instead of trusting the shell exit code.
+        val sh = StringBuilder()
+        picked.forEachIndexed { i, b -> sh.append("echo __MG_S").append(i).append("__\naa force-stop ").append(b).append(" 2>&1\n") }
+        sh.append("echo __MG_END__")
+        val rr = Store.shell(c, id, sh.toString(), 45, 65536)
+        val segs = Array(picked.size) { StringBuilder() }
+        var cur = -1
+        for (ln in rr.text.lineSequence()) {
+            val t = ln.trim()
+            if (t == "__MG_END__") { cur = -1; continue }
+            if (t.startsWith("__MG_S") && t.endsWith("__")) {
+                cur = t.removePrefix("__MG_S").removeSuffix("__").toIntOrNull() ?: -1
+                if (cur !in picked.indices) cur = -1
+                continue
+            }
+            if (cur in segs.indices) segs[cur].append(ln).append('\n')
+        }
+        var okN = 0
+        val failB = ArrayList<String>()
         synchronized(lock) {
-            for (b in picked) {
-                val prev = lastBundleTrim[b] ?: 0L
-                if (now - prev > 900_000L) bundleStrikes[b] = 0
-                val sc = (bundleStrikes[b] ?: 0) + 1
-                bundleStrikes[b] = sc
-                if (sc >= 4) quarantineUntil[b] = now + 900_000L
+            for ((i, b) in picked.withIndex()) {
+                val txt = segs[i].toString()
                 lastBundleTrim[b] = now
+                if (txt.contains("force stop process successfully") && !txt.contains("failed") && !txt.contains("Error Code")) {
+                    okN++
+                } else {
+                    failB.add(b)
+                    if (txt.contains("10106402") || txt.contains("10104002")) quarantineUntil[b] = now + 900_000L
+                }
             }
         }
-        android.util.Log.i("mshmem", "bg-trim mode=${if (pressure) "P" else "B"} n=${picked.size} (${picked.joinToString(",")}) estMB=${picked.sumOf { foot[it] ?: 0 }} code=${rr.code} avail=${lastAvailMb}M")
+        android.util.Log.i("mshmem", "bg-trim mode=${if (pressure) "P" else "B"} n=${picked.size} ok=$okN fail=${failB.size}(${failB.take(4).joinToString(",")}) (${picked.joinToString(",")}) estMB=${picked.sumOf { foot[it] ?: 0 }} code=${rr.code} avail=${lastAvailMb}M")
+    }
+
+    private fun mapBundle(arg: String, bundles: Set<String>): String? {
+        var best: String? = null
+        for (kb in bundles) {
+            val hit = arg == kb || arg.startsWith("$kb:") ||
+                (arg.startsWith("$kb.") && kb.length + 1 < arg.length && arg[kb.length + 1].isDigit())
+            if (hit && (best == null || kb.length > best!!.length)) best = kb
+        }
+        return best
     }
 
     private fun isProtected(b: String): Boolean =
@@ -216,5 +258,6 @@ class MemGuard {
 
     companion object {
         private val SAFE_BUNDLE = Regex("[A-Za-z0-9_.]+")
+        private val NUM_SUFFIX = Regex("\\.\\d+$")
     }
 }
