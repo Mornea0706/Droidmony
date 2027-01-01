@@ -43,9 +43,9 @@ class MemGuard {
             if (bootedAt == 0L) bootedAt = now
             if (trimming) return
             if (now - bootedAt < 25_000L) return
-            val cooldown = if (lastPassEmpty) 60_000L else 20_000L
+            val cooldown = if (lastPassEmpty) 45_000L else 25_000L
             if (now - lastTrimAt < cooldown) return
-            val pressure = (lastAvailMb in 1..2800) || (lastSwapPct >= 58L)
+            val pressure = (lastAvailMb in 1..2500) || (lastSwapPct >= 62L)
             val baseline = !bootTrimDone && now - bootedAt >= 30_000L
             if (!pressure && !baseline) return
             if (baseline) bootTrimDone = true
@@ -119,19 +119,43 @@ class MemGuard {
             if (SAFE_BUNDLE.matches(b) && b.contains('.')) knownBundles.add(b)
         }
         val missions = HashSet<String>()
-        if (lPart.contains("mission lists")) {
-            for (m in bRe.findAll(lPart)) {
-                val b = m.groupValues[1]
-                if (SAFE_BUNDLE.matches(b) && b.contains('.')) {
-                    missions.add(b)
-                    knownBundles.add(b)
-                }
-            }
-        }
+        val lockedMissions = HashSet<String>()
+        val missionStart = HashMap<String, Long>()
         if (lPart.isBlank() || (!lPart.contains("mission lists") && lPart.contains("error"))) {
             android.util.Log.i("mshmem", "bg-trim skip: mission list unavailable")
             return
         }
+        var curLocked = false
+        var curBundles = ArrayList<String>()
+        var curStart = 0L
+        val startRe = Regex("start time \\[(\\d+)\\]")
+        val lockRe = Regex("lockedState #(\\d+)")
+        fun flushMission() {
+            for (b in curBundles) {
+                missions.add(b)
+                knownBundles.add(b)
+                if (curLocked) lockedMissions.add(b)
+                val prev = missionStart[b] ?: 0L
+                if (curStart > prev) missionStart[b] = curStart
+            }
+            curBundles = ArrayList()
+            curStart = 0L
+        }
+        for (ln in lPart.lineSequence()) {
+            if (ln.contains("Mission ID #")) {
+                flushMission()
+                curLocked = lockRe.find(ln)?.groupValues?.get(1) == "1"
+                continue
+            }
+            val bm = bRe.find(ln)
+            if (bm != null) {
+                val b = bm.groupValues[1]
+                if (SAFE_BUNDLE.matches(b) && b.contains('.')) curBundles.add(b)
+            }
+            val sm = startRe.find(ln)
+            if (sm != null) curStart = maxOf(curStart, sm.groupValues[1].toLongOrNull() ?: 0L)
+        }
+        flushMission()
 
         val nmRe = Regex("process name \\[([^\\]]+)\\]")
         val stRe = Regex("state #(\\S+)")
@@ -174,58 +198,103 @@ class MemGuard {
             if (pid in uiextPids || pid in fgPids) fg.add(base) else foot[base] = (foot[base] ?: 0) + (s[1] + s[3]).toInt()
         }
 
-        val now = SystemClock.elapsedRealtime()
-        val candidates = ArrayList<Pair<String, Int>>()
-        for ((b, fp) in foot) {
-            if (b in fg || b in missions || b in keepAlive || b in nonReady) continue
-            if (isProtected(b)) continue
-            if (!pressure && b in connected) continue
-            val q = quarantineUntil[b]
-            if (q != null && now < q) continue
-            val lt = lastBundleTrim[b]
-            if (lt != null && now - lt < 180_000L) continue
-            candidates.add(Pair(b, fp))
-        }
-        val picked = candidates.sortedByDescending { it.second }.take(if (pressure) 10 else 8).map { it.first }
-        synchronized(lock) { lastPassEmpty = picked.isEmpty() }
-        if (picked.isEmpty()) {
-            android.util.Log.i("mshmem", "bg-trim: no eligible bundles (avail=${lastAvailMb}M swap=${lastSwapPct}%, candidates=${foot.size}, mode=${if (pressure) "P" else "B"})")
-            return
+        // Watermark-driven, priority-ordered, re-check between small batches (like a normal LMK):
+        // non-mission bundles (largest footprint first) go first; mission cards go last (oldest start time first)
+        // and are only eligible while live pressure is critical. Stop as soon as memory recovers.
+        val startMi = Store.read(File("/proc/meminfo"))
+        val startAvail = fieldMb(startMi, "MemAvailable")
+        val startSwapPct = run {
+            val sf = fieldMb(startMi, "SwapFree"); val st = fieldMb(startMi, "SwapTotal")
+            if (st > 0L) (st - sf) * 100L / st else 0L
         }
 
-        // `aa force-stop` exits 0 even on failure and Store.shell only reads stdout: capture `2>&1` per bundle
-        // and verify the success text instead of trusting the shell exit code.
-        val sh = StringBuilder()
-        picked.forEachIndexed { i, b -> sh.append("echo __MG_S").append(i).append("__\naa force-stop ").append(b).append(" 2>&1\n") }
-        sh.append("echo __MG_END__")
-        val rr = Store.shell(c, id, sh.toString(), 45, 65536)
-        val segs = Array(picked.size) { StringBuilder() }
-        var cur = -1
-        for (ln in rr.text.lineSequence()) {
-            val t = ln.trim()
-            if (t == "__MG_END__") { cur = -1; continue }
-            if (t.startsWith("__MG_S") && t.endsWith("__")) {
-                cur = t.removePrefix("__MG_S").removeSuffix("__").toIntOrNull() ?: -1
-                if (cur !in picked.indices) cur = -1
-                continue
-            }
-            if (cur in segs.indices) segs[cur].append(ln).append('\n')
+        val nonMissionOrder = ArrayList<String>()
+        val mTmp = ArrayList<Pair<String, Int>>()
+        for ((b, fp) in foot) {
+            if (b in fg || b in keepAlive || b in nonReady || isProtected(b) || b in lockedMissions) continue
+            if (b in missions) mTmp.add(Pair(b, fp)) else nonMissionOrder.add(b)
         }
+        val nonMissionSorted = nonMissionOrder.sortedByDescending { foot[it] ?: 0 }
+        val missionSorted = mTmp.sortedBy { missionStart[it.first] ?: 0L }.map { it.first }
+
+        fun eligible(b: String, critNow: Boolean, nowMs: Long): Boolean {
+            if (b in fg || b in keepAlive || b in nonReady || b in lockedMissions) return false
+            if (b in connected && !critNow) return false
+            if (b in missions && !critNow) return false
+            val q = quarantineUntil[b]
+            if (q != null && nowMs < q) return false
+            val lt = lastBundleTrim[b]
+            val cool = if (critNow) 60_000L else 120_000L
+            if (lt != null && nowMs - lt < cool) return false
+            return true
+        }
+
+        var triedN = 0
         var okN = 0
-        val failB = ArrayList<String>()
-        synchronized(lock) {
-            for ((i, b) in picked.withIndex()) {
-                val txt = segs[i].toString()
-                lastBundleTrim[b] = now
-                if (txt.contains("force stop process successfully") && !txt.contains("failed") && !txt.contains("Error Code")) {
-                    okN++
-                } else {
-                    failB.add(b)
-                    if (txt.contains("10106402") || txt.contains("10104002")) quarantineUntil[b] = now + 900_000L
+        var okMB = 0L
+        var missionTried = 0
+        var reason = "done"
+        val used = HashSet<String>()
+        val maxTried = if (pressure) 30 else 8
+        while (triedN < maxTried) {
+            val mi = Store.read(File("/proc/meminfo"))
+            val liveAvail = fieldMb(mi, "MemAvailable")
+            val liveSf = fieldMb(mi, "SwapFree"); val liveSt = fieldMb(mi, "SwapTotal")
+            val liveSwap = if (liveSt > 0L) (liveSt - liveSf) * 100L / liveSt else 0L
+            if (pressure) {
+                if (liveAvail >= 2850L && liveSwap <= 64L) { reason = "recovered"; break }
+            }
+            val critNow = (liveAvail in 1..1350) || liveSwap >= 85L
+            val batch = ArrayList<String>()
+            val pool = nonMissionSorted + if (critNow || !pressure) missionSorted else emptyList()
+            for (b in pool) {
+                if (used.contains(b)) continue
+                if (!eligible(b, if (!pressure) false else critNow, SystemClock.elapsedRealtime())) continue
+                batch.add(b)
+                if (batch.size >= 3) break
+            }
+            if (batch.isEmpty()) { reason = if (triedN == 0) "no-eligible" else "candidates-exhausted"; break }
+            for (b in batch) { used.add(b); triedN++ }
+            val mbCnt = batch.size
+            val sh = StringBuilder()
+            batch.forEachIndexed { i, b -> sh.append("echo __MG_S").append(i).append("__\naa force-stop ").append(b).append(" 2>&1\n") }
+            sh.append("echo __MG_END__")
+            val rr = Store.shell(c, id, sh.toString(), 20, 16384)
+            val segs = Array(mbCnt) { StringBuilder() }
+            var cur = -1
+            for (ln in rr.text.lineSequence()) {
+                val t = ln.trim()
+                if (t == "__MG_END__") { cur = -1; continue }
+                if (t.startsWith("__MG_S") && t.endsWith("__")) {
+                    cur = t.removePrefix("__MG_S").removeSuffix("__").toIntOrNull() ?: -1
+                    if (cur !in 0 until mbCnt) cur = -1
+                    continue
+                }
+                if (cur in 0 until mbCnt) segs[cur].append(ln).append('\n')
+            }
+            val tNow = SystemClock.elapsedRealtime()
+            synchronized(lock) {
+                for (i in 0 until mbCnt) {
+                    val b = batch[i]
+                    val txt = segs[i].toString()
+                    lastBundleTrim[b] = tNow
+                    if (b in missions) missionTried++
+                    if (txt.contains("force stop process successfully") && !txt.contains("failed") && !txt.contains("Error Code")) {
+                        okN++
+                        okMB += (foot[b] ?: 0).toLong()
+                    } else if (txt.contains("10106402") || txt.contains("10104002")) {
+                        quarantineUntil[b] = tNow + 900_000L
+                    }
                 }
             }
+            if (pressure) Thread.sleep(600)
         }
-        android.util.Log.i("mshmem", "bg-trim mode=${if (pressure) "P" else "B"} n=${picked.size} ok=$okN fail=${failB.size}(${failB.take(4).joinToString(",")}) (${picked.joinToString(",")}) estMB=${picked.sumOf { foot[it] ?: 0 }} code=${rr.code} avail=${lastAvailMb}M")
+        synchronized(lock) { lastPassEmpty = triedN == 0 }
+        val endMi = Store.read(File("/proc/meminfo"))
+        val endAvail = fieldMb(endMi, "MemAvailable")
+        val endSf = fieldMb(endMi, "SwapFree"); val endSt = fieldMb(endMi, "SwapTotal")
+        val endSwap = if (endSt > 0L) (endSt - endSf) * 100L / endSt else 0L
+        android.util.Log.i("mshmem", "bg-trim mode=${if (pressure) "P" else "B"} why=$reason avail=${startAvail}M->${endAvail}M swap=${startSwapPct}%->${endSwap}% tried=$triedN ok=$okN missionTried=$missionTried estOKMB=$okMB")
     }
 
     private fun mapBundle(arg: String, bundles: Set<String>): String? {
