@@ -227,4 +227,30 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r;
   case 233: return advise(x[0],x[1],x[2]);
   case 222:{ bool m; i64 r=binder_mmap(x,m); if(m)return r; } return sc(222,x[0],x[1],x[2]&7,x[3]&~0x1040ul,x[4],x[5]);
   } return sc(nr,x[0],x[1],x[2],x[3],x[4],x[5]); }
-extern "C" i64 rt_sys(u64*x){ if(!trace)return go(x); u64 a=x[0],b=x[1],c=x[2],nr=x[8]; i64 r=go(x); bool p0=nr==221||nr==49||nr==43,p1=nr==56||nr==79||nr==48||nr==439||nr==78||nr==291||nr==34||nr==35; say("[%d] %s/%d(%x%s%s, %x%s%s, %x) = %d\n",sc(N_gettid),name(nr),nr,a,p0?" ":"",p0?(char*)a:"",b,p1?" ":"",p1?(char*)b:"",c,r); return r; }
+// Android refuses cross-process oom_score_adj writes, so HarmonyOS' own bundle priorities never land and every fork
+// inherits 0. Birth stays at 0 (safe for fork children); once a program's cmdline names its com.* bundle it raises its own
+// adj into cache tiers (raising one's own needs no privilege and cannot be lowered back). Desktop UI bundles stay 0.
+static bool has_sub(const char*s,const char*q){ for(const char*p=s;*p;p++){ const char*a=p,*b=q; while(*b&&*a==*b){ a++; b++; } if(!*b)return true; } return false; }
+static void auto_oom(){
+  static u32 lock=0; static u64 next=0;
+  if(__atomic_test_and_set(&lock,__ATOMIC_ACQUIRE))return;
+  do{
+    u64 ts[2]={0,0}; sc(N_clock,1,(u64)ts); u64 now=(u64)ts[0]*1000+(u64)ts[1]/1000000;
+    if(now<next)break; next=now+2000;
+    char cb[24]; i64 cf=sc(N_openat,-100,(u64)"/proc/self/oom_score_adj",02000000,0); if(cf<0)break;
+    i64 cn=sc(N_read,cf,(u64)cb,20); sc(N_close,cf); if(cn<=0)break; cb[cn]=0;
+    int cur=0,neg=0; for(char*q=cb;*q=='-'||(*q>='0'&&*q<='9');q++){ if(*q=='-')neg=1; else cur=cur*10+(*q-'0'); } if(neg)cur=-cur;
+    if(cur>=700)break;
+    char buf[384]; i64 f=sc(N_openat,-100,(u64)"/proc/self/cmdline",02000000,0); if(f<0)break;
+    i64 n=sc(N_read,f,(u64)buf,(i64)sizeof buf-1); sc(N_close,f); if(n<=0)break; buf[n]=0;
+    int z=0; char*p=buf; while(z<3&&p<buf+n){ if(*p++==0)z++; } if(z<3||p>=buf+n||!*p)break;
+    int len=0; while(p[len])len++; if(!pre(p,"com.")||len>120)break;
+    if(pre(p,"com.ohos.sceneboard")||pre(p,"com.ohos.systemui"))break;
+    static const char*const junk[]={"adsservice","spamshield","mms","telephony","cellbroadcast","aidispatch","aidataservice","hmsapp.intelligent","hiviewcare",0};
+    int adj=800; for(int i=0;junk[i];i++)if(has_sub(p,junk[i])){ adj=950; break; }
+    char v[16]; int vn=0,x=adj; do v[vn++]='0'+x%10; while(x/=10); for(int i=0;i<vn/2;i++){ char c=v[i]; v[i]=v[vn-1-i]; v[vn-1-i]=c; }
+    i64 wf=sc(N_openat,-100,(u64)"/proc/self/oom_score_adj",1,0); if(wf>=0){ sc(N_write,wf,(u64)v,vn); sc(N_close,wf); }
+  }while(0);
+  __atomic_clear(&lock,__ATOMIC_RELEASE);
+}
+extern "C" i64 rt_sys(u64*x){ auto_oom(); if(!trace)return go(x); u64 a=x[0],b=x[1],c=x[2],nr=x[8]; i64 r=go(x); bool p0=nr==221||nr==49||nr==43,p1=nr==56||nr==79||nr==48||nr==439||nr==78||nr==291||nr==34||nr==35; say("[%d] %s/%d(%x%s%s, %x%s%s, %x) = %d\n",sc(N_gettid),name(nr),nr,a,p0?" ":"",p0?(char*)a:"",b,p1?" ":"",p1?(char*)b:"",c,r); return r; }
