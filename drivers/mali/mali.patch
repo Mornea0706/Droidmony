@@ -214,3 +214,38 @@ index 64b7169..502c873 100644
     nir_def *base = PAN_ARCH >= 9
                        ? nir_load_constant_base_ptr(b, 1, 64)
                        : load_sysval(b, common, 64, constant_data);
+diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
+--- a/src/panfrost/lib/kmod/kbase_kmod.c
++++ b/src/panfrost/lib/kmod/kbase_kmod.c
+@@ -2999,7 +2999,31 @@
+    uint32_t path = p_atomic_read(&kbase_dev->mem_alloc_path);
+    bool done = false;
+ 
++   /* msh: MediaTek CSF uAPI 1.38 uses a 72-byte MEM_ALLOC_EX layout and keeps
++    * freed SAME_VA pages inside the context pool until context teardown.
++    * Asking for FIXABLE via 72-byte MEM_ALLOC_EX yields a non-SAME_VA region
++    * which bo_free frees immediately with munmap() + MEM_FREE(). */
+    if (kbase_dev->is_csf &&
++       !(kmod_flags & (PAN_KMOD_BO_FLAG_EXECUTABLE |
++                       PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT |
++                       PAN_KMOD_BO_FLAG_CSF_EVENT)) &&
++       !debug_get_bool_option("PANVK_KBASE_NO_FIXABLE", false)) {
++      uint64_t mreq[9];
++      memset(mreq, 0, sizeof mreq);
++      mreq[0] = va_pages;
++      mreq[1] = commit_pages;
++      mreq[2] = extension;
++      mreq[3] = alloc_flags | (1ull << 29); /* CSF BASE_MEM_FIXABLE */
++      if (ioctl(dev->fd, 0xc048803bU, mreq) == 0 &&
++          !(mreq[0] & BASE_MEM_SAME_VA)) {
++         alloc_flags = mreq[0];
++         alloc_gpu_va = mreq[1];
++         done = true;
++         mesa_logi_once("kbase: non-SAME_VA FIXABLE BO allocations active (msh)");
++      }
++   }
++
++   if (!done && kbase_dev->is_csf &&
+        pan_kmod_driver_version_at_least(&dev->driver, 1, 9) &&
+        path != KBASE_MEM_ALLOC_PATH_LEGACY) {
+       /* Match current Arm userspace on modern CSF kernels.  Besides keeping
