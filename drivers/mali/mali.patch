@@ -223,8 +223,8 @@ diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_km
  
 +   /* msh: MediaTek CSF uAPI 1.38 uses a 72-byte MEM_ALLOC_EX layout and keeps
 +    * freed SAME_VA pages inside the context pool until context teardown.
-+    * Asking for FIXABLE via 72-byte MEM_ALLOC_EX yields a non-SAME_VA region
-+    * which bo_free frees immediately with munmap() + MEM_FREE(). */
++    * Asking for FIXABLE (SAME_VA cleared; SAME_VA|FIXABLE is ENOMEM) via
++    * 72-byte MEM_ALLOC_EX gives a non-SAME_VA region freed by bo_free. */
     if (kbase_dev->is_csf &&
 +       !(kmod_flags & (PAN_KMOD_BO_FLAG_EXECUTABLE |
 +                       PAN_KMOD_BO_FLAG_ALLOC_ON_FAULT |
@@ -235,7 +235,7 @@ diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_km
 +      mreq[0] = va_pages;
 +      mreq[1] = commit_pages;
 +      mreq[2] = extension;
-+      mreq[3] = alloc_flags | (1ull << 29); /* CSF BASE_MEM_FIXABLE */
++      mreq[3] = (alloc_flags & ~(uint64_t)BASE_MEM_SAME_VA) | (1ull << 29);
 +      if (ioctl(dev->fd, 0xc048803bU, mreq) == 0 &&
 +          !(mreq[0] & BASE_MEM_SAME_VA)) {
 +         alloc_flags = mreq[0];
