@@ -47,18 +47,6 @@ extern "C" void rt_main(u64*sp){ int argc=(int)sp[0]; char**av=(char**)(sp+1); i
   char uts[6][65];
   if(!sc(160,(u64)uts))skip_dma_buf_names=pre(uts[2],"4.19.");
   arena_attach(); if(token&&arena_have())ids.token=token; if(first){ if(!arena_have())die("msh: start `msh -d ROOT` first"); A->init_pid=mypid(); } if(!inherited)sc(49,(u64)root);
-  // Android refuses cross-process writes to oom_score_adj from an app uid, so HarmonyOS' own tuning never lands and every process
-  // inherits 0 beside Android's foreground apps and launcher. Raising one's own is allowed and, without CAP_SYS_RESOURCE, cannot
-  // later be lowered: cached app bundles take the cache tiers so memory pressure reaps them before Android's launcher or this app.
-  if(eq(av[2],"/system/bin/appspawn")&&av[3]&&!eq(av[3],"appspawn")){
-    const char*b=av[3];
-    if(!eq(b,"com.ohos.sceneboard")&&!eq(b,"com.ohos.systemui")){
-      static const char*const junk[]={"adsservice","spamshield","mms","telephony","cellbroadcast","aidispatch","aidataservice","hmsapp.intelligent","hiviewcare",0};
-      int adj=800; for(int i=0;junk[i];i++){ const char*p=b,*q=junk[i]; for(;;p++){ if(!*q){ adj=950; break; } if(*p!=*q)break; } if(adj==950)break; }
-      char v[12]; int n=0,x=adj; do v[n++]='0'+x%10; while(x/=10); for(int i=0;i<n/2;i++){ char c=v[i]; v[i]=v[n-1-i]; v[n-1-i]=c; }
-      i64 f=sc(N_openat,-100,(u64)"/proc/self/oom_score_adj",1,0); if(f>=0){ sc(N_write,f,(u64)v,n); sc(N_close,f); }
-    }
-  }
   { const char*n=av[2]; for(const char*q=n;*q;q++)if(*q=='/')n=q+1; sc(N_prctl,15,(u64)n); }
   lone_page(); if(!inherited&&(e=install_filter()))die("msh: seccomp: error %d",(u64)(i64)-e);
   rt_jump((u64)v,in.entry?in.entry:m.entry); }
