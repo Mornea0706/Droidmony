@@ -165,8 +165,8 @@ static void mali_flush_chk(){
 }
 static void mali_note_ioctl(u64 fd,u32 c,u64 arg,u64 ip,u64 ic,i64 r){
   if(!is_mali_fd(fd))return;
-  u32 nr=(c>>8)&255;
-  u32 idx=(c>>8)&31; if(!mc_slots[idx].c)mc_slots[idx].c=c; __atomic_add_fetch(&mc_slots[idx].n,1,__ATOMIC_RELAXED);
+  u32 nr=c&255;
+  u32 idx=(unsigned)((c*2654435761u)>>27); if(!mc_slots[idx].c)mc_slots[idx].c=c; __atomic_add_fetch(&mc_slots[idx].n,1,__ATOMIC_RELAXED);
   if(nr==5){ __atomic_add_fetch(&mc_aN,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mc_aB,ip*4096,__ATOMIC_RELAXED); __atomic_add_fetch(&mc_cB,ic*4096,__ATOMIC_RELAXED);
     if(!r&&arg){ u64 of=((u64*)arg)[0];
       if(of&(1ULL<<4)){ __atomic_add_fetch(&mb2_n,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mb2_b,ip*4096,__ATOMIC_RELAXED); }
@@ -238,7 +238,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r;
   case 5: case 6: case 8: case 9: case 11: case 12: case 14: case 15:{ P(0); if(pre((const char*)x[1],"security."))return label(nr,(u64)p0.p,x);  return sc(nr,(u64)p0.p,x[1],x[2],x[3],x[4]); }
   case 7: case 10: return x[1]&&pre((const char*)x[1],"security.")?label(nr,x[0],x):sc(nr,x[0],x[1],x[2],x[3],x[4]);
   case 17:{ i64 r=sc(17,x[0],x[1]); if(r<=0)return r; r=back((char*)x[0],r-1); ((char*)x[0])[r]=0; return r+1; }
-  case 29:{ u32 c=(u32)x[1]; i64 r; if(net_ioctl(c,x[2],r))return r; if(dev_ioctl(x[0],c,x[2],r))return r; u64 ip=0,ic=0; if(is_mali_fd(x[0])&&((c>>8)&255)==5&&x[2]){ u64*a=(u64*)x[2]; ip=a[0]; ic=a[1]; } r=sc(29,x[0],c,x[2]); if(is_mali_fd(x[0]))mali_note_ioctl(x[0],c,x[2],ip,ic,r); return (r==-25||r==-13)&&dev_yes(x[0])?0:r; }
+  case 29:{ u32 c=(u32)x[1]; i64 r; if(net_ioctl(c,x[2],r))return r; if(dev_ioctl(x[0],c,x[2],r))return r; u64 ip=0,ic=0; if(is_mali_fd(x[0])&&(c&255)==5&&x[2]){ u64*a=(u64*)x[2]; ip=a[0]; ic=a[1]; } r=sc(29,x[0],c,x[2]); if(is_mali_fd(x[0]))mali_note_ioctl(x[0],c,x[2],ip,ic,r); return (r==-25||r==-13)&&dev_yes(x[0])?0:r; }
   case 27:{ P(1); return sc(27,x[0],(u64)p1.p,x[2]); }
   case 33:{ P(1); i64 r=sc(33,x[0],(u64)p1.p,x[2],x[3]); const u64 k=(x[2]>>12)&15; if((r!=-13&&r!=-1)||(k!=1&&k!=12))return r; i64 f=sc(N_openat,x[0],(u64)p1.p,0301|02000000,0600); if(f>=0)sc(N_close,f); return f<0?f:0; }
   case 53:{ Path p1; if(int e=tr((const char*)x[1],p1,true))return e; u64 m=profile_mode((i64)x[0],p1.p,(const char*)x[1],x[2],true); return sc(53,x[0],(u64)p1.p,m); } case 34: case 35:{ P(1); u64 m=nr==34?profile_mode((i64)x[0],p1.p,(const char*)x[1],x[2],false):x[2]; i64 r=sc(nr,x[0],(u64)p1.p,m); return pre(p1.p,root)&&pre(p1.p+rootlen,"/dev/")?group(nr,p1.p,m,r):r; } case 48:{ P(1); return sc(48,x[0],(u64)p1.p,x[2]); }
