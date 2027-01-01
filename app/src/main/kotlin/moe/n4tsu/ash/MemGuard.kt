@@ -8,17 +8,17 @@ import droidmony.Settings
 import java.io.File
 
 /**
- * Keeps HarmonyOS from turning into a memory-pressure storm on phones with no root:
- * - oom_score_adj is set by the runtime itself in each process (writing another process's oom_score_adj and lowering one's
- *   own both need privileges an Android app lacks). Here we only watch the tiers it achieved.
- * - Bundles that only do telephony, ads, spam filtering or AI background work hold 80-150 MB each with nothing to do on this
- *   container. They are stopped gently with HarmonyOS' own `aa force-stop` (not SIGKILL, which HarmonyOS counts as an
- *   abnormal exit and restarts) once boot has settled, and sooner or more often when MemAvailable drops.
- * - Writes a small run/memdiag snapshot (and logcat tag mshmem) with fd counts and mapping RSS by kind for diagnosis.
+ * Container-internal LMK for phones with no root.
+ * Android's native lmkd (via ColorOS osvelte) only receives Android app processes as kill candidates: its own logs show
+ * "No processes to kill with adj score >= 701 / 103" while HarmonyOS processes get swapped out, and lmkd then kills
+ * Android's launcher and Droidmony's foreground process on swap pressure. Processes of the same Android uid can be
+ * signalled directly and quietly by this app without shell spawn. So this guard reaps non-protected HarmonyOS app
+ * bundles in tiers before memory pressure ever reaches lmkd's low-watermark kill pass. Core services, sceneboard,
+ * systemui, input methods and the appspawn daemons are never touched.
  */
 class MemGuard {
-    private data class Stat(val mshRssKb: Long, val anonKb: Long, val fileKb: Long, val swapKb: Long, val adj: Int)
-    private data class Info(val pid: Int, val label: String, val st: Stat)
+    private data class Stat(val rssKb: Long, val anonKb: Long, val fileKb: Long, val swapKb: Long, val adj: Int)
+    private data class Info(val pid: Int, val label: String, val bundleApp: Boolean, val st: Stat)
 
     private var lastPassAt = 0L
     private var lastSmapsAt = 0L
@@ -26,32 +26,35 @@ class MemGuard {
     private var curBucket = "anon"
     private var bootReadyAt = 0L
     private var lastTrimAt = 0L
+    private var lastL1At = 0L
+    private var lastL2At = 0L
+    private var lastL3At = 0L
     @Volatile private var trimming = false
-    private var trimsDone = 0
-    private var lastAvailMb = 0L
+    private var trimCount = 0
+    private var l1N = 0
+    private var l2N = 0
+    private var l3N = 0
+    private var lastReap = "-"
 
     fun tick(c: Context, id: String, run: File, booted: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastPassAt >= 5000L) {
-            lastPassAt = now
-            pass(run, now)
-        }
         val trimOn = Store.conf(c, id).on(Settings.MEM_TRIM)
+        if (now - lastPassAt >= 3000L) {
+            lastPassAt = now
+            pass(c, id, run, now, trimOn)
+        }
         if (!trimOn || !booted) { bootReadyAt = 0L; return }
         if (bootReadyAt == 0L) bootReadyAt = now
         if (now - bootReadyAt < 20_000L || trimming) return
-        val lowMem = lastAvailMb in 1 until 2500L
-        val gap = now - lastTrimAt
-        if (lastTrimAt != 0L && if (lowMem) gap < 35_000L else gap < 120_000L) return
+        if (lastTrimAt != 0L && now - lastTrimAt < 60_000L) return
         lastTrimAt = now
         trimming = true
-        val why = if (lowMem) "lowmem(${lastAvailMb}M)" else "periodic"
         Thread({
             try {
                 val cmd = TRIM_BUNDLES.joinToString("; ") { "aa force-stop $it >/dev/null 2>&1" }
-                val r = Store.shell(c, id, cmd, 40)
-                synchronized(this) { trimsDone++ }
-                android.util.Log.i("mshmem", "bg-trim($why) code=${r.code} text=${r.text.take(80)}")
+                val r = Store.shell(c, id, cmd, 35)
+                synchronized(this) { trimCount++ }
+                android.util.Log.i("mshmem", "bg-trim code=${r.code} n=$trimCount")
             } catch (e: Exception) {
                 android.util.Log.w("mshmem", "bg-trim failed", e)
             } finally {
@@ -60,7 +63,25 @@ class MemGuard {
         }, "msh-mem-trim").apply { isDaemon = true; start() }
     }
 
-    private fun pass(run: File, now: Long) {
+    private fun protectedLabel(label: String): Boolean {
+        return label.startsWith("com.ohos.sceneboard") ||
+            label.startsWith("com.ohos.systemui") ||
+            label.contains("inputmethod")
+    }
+
+    private fun reap(list: List<Info>): Int {
+        var n = 0
+        for (p in list) {
+            try {
+                android.os.Process.killProcess(p.pid)
+                n++
+            } catch (e: Exception) {
+            }
+        }
+        return n
+    }
+
+    private fun pass(c: Context, id: String, run: File, now: Long, trimOn: Boolean) {
         val procs = ArrayList<Info>()
         for (name in (File("/proc").list() ?: emptyArray())) {
             if (name.isEmpty() || !name[0].isDigit()) continue
@@ -70,35 +91,61 @@ class MemGuard {
             if (cmd.isEmpty() || Fleet.runtimeRoot(cmd).isNullOrEmpty()) continue
             val label = labelOf(cmd)
             if (label == "helper") continue
+            val w = cmd.split('\u0000')
+            val isBundle = w.getOrNull(0) == "msh" && w.getOrNull(2).orEmpty().endsWith("/appspawn") && label.startsWith("com.")
             val s = readStat(pid) ?: continue
-            procs.add(Info(pid, label, s))
+            procs.add(Info(pid, label, isBundle, s))
         }
 
         val mi = Store.read(File("/proc/meminfo"))
         val availMb = fieldMb(mi, "MemAvailable")
+        val freeMb = fieldMb(mi, "MemFree")
         val swapFree = fieldMb(mi, "SwapFree")
         val swapTot = fieldMb(mi, "SwapTotal")
-        lastAvailMb = availMb
+        val gpuMb = fieldMb(mi, "GPUTotalUsed")
         val swapUsedMb = if (swapTot > swapFree) swapTot - swapFree else 0L
-        val sumAnonMb = procs.sumOf { it.st.anonKb } / 1024
-        var adj0 = 0; var adjMid = 0; var adjHigh = 0
-        for (p in procs) {
-            when {
-                p.st.adj >= 700 -> adjHigh++
-                p.st.adj > 0 -> adjMid++
-                else -> adj0++
+
+        if (trimOn && procs.size >= 20) {
+            val pool = procs.filter { it.bundleApp && !protectedLabel(it.label) }
+            if ((availMb in 1L until 1150L) || freeMb < 91L) {
+                if (now - lastL3At >= 4000L) {
+                    lastL3At = now
+                    val sorted = pool.sortedByDescending { it.st.adj }.take(150)
+                    val n = reap(sorted)
+                    synchronized(this) { l3N += n; lastReap = "L3:$n@${now}" }
+                    android.util.Log.i("mshmem", "reap L3 killed=$n avail=${availMb}M free=${freeMb}M")
+                }
+            } else if ((availMb in 1L until 1900L) || freeMb < 171L || (swapFree in 1L until 3400L)) {
+                if (now - lastL2At >= 12000L) {
+                    lastL2At = now
+                    val sorted = pool.filter { it.st.adj >= 700 }.sortedWith(compareByDescending<Info> { it.st.adj }.thenByDescending { it.st.rssKb }).take(35)
+                    val n = reap(sorted)
+                    synchronized(this) { l2N += n; lastReap = "L2:$n" }
+                    android.util.Log.i("mshmem", "reap L2 killed=$n avail=${availMb}M free=${freeMb}M swapFree=${swapFree}M")
+                }
+            } else if ((availMb in 1L until 2600L) || freeMb < 321L) {
+                if (now - lastL1At >= 20000L) {
+                    lastL1At = now
+                    val sorted = pool.filter { it.st.adj >= 900 }.sortedByDescending { it.st.rssKb }.take(12)
+                    val n = reap(sorted)
+                    synchronized(this) { l1N += n; lastReap = "L1:$n" }
+                    android.util.Log.i("mshmem", "reap L1 killed=$n avail=${availMb}M free=${freeMb}M")
+                }
             }
         }
+
+        val sumAnonMb = procs.sumOf { it.st.anonKb } / 1024
+        val hi700 = procs.count { it.st.adj >= 700 }
         val rs = procs.firstOrNull { it.label == "render_service" }
         val sc = procs.firstOrNull { it.label == "com.ohos.sceneboard" }
         val rsPart = if (rs != null) {
             val fd = fdSummary(rs.pid)
-            if (now - lastSmapsAt >= 10_000L) { lastSmapsAt = now; lastSmaps = smapsSummary(rs.pid) }
-            "rs(${rs.pid}) rss=${rs.st.mshRssKb / 1024}M a=${rs.st.anonKb / 1024}M f=${rs.st.fileKb / 1024}M sw=${rs.st.swapKb / 1024}M adj=${rs.st.adj} $fd $lastSmaps"
+            if (now - lastSmapsAt >= 15_000L) { lastSmapsAt = now; lastSmaps = smapsSummary(rs.pid) }
+            "rs(${rs.pid}) rss=${rs.st.rssKb / 1024}M a=${rs.st.anonKb / 1024}M f=${rs.st.fileKb / 1024}M sw=${rs.st.swapKb / 1024}M fd=${fd} $lastSmaps"
         } else "rs=none"
-        val scPart = if (sc != null) "sc(${sc.pid}) rss=${sc.st.mshRssKb / 1024}M a=${sc.st.anonKb / 1024}M sw=${sc.st.swapKb / 1024}M adj=${sc.st.adj}" else "sc=none"
-        val tr = synchronized(this) { trimsDone }
-        val line = "avail=${availMb}M swapUsed=${swapUsedMb}M swapFree=${swapFree}M | msh n=${procs.size} sumAnon=${sumAnonMb}M adj0=$adj0 adjMid=$adjMid adjHi=$adjHigh | $rsPart | $scPart | trim=$tr"
+        val scPart = if (sc != null) "sc(${sc.pid}) rss=${sc.st.rssKb / 1024}M a=${sc.st.anonKb / 1024}M sw=${sc.st.swapKb / 1024}M" else "sc=none"
+        val counts = synchronized(this) { "L1=$l1N L2=$l2N L3=$l3N tr=$trimCount ($lastReap)" }
+        val line = "avail=${availMb}M free=${freeMb}M gpu=${gpuMb}M swapUsed=${swapUsedMb}M swapFree=${swapFree}M | msh n=${procs.size} sumAnon=${sumAnonMb}M hi700=$hi700 | $rsPart | $scPart | $counts"
         try { Store.write(File(run, "memdiag"), line + "\n") } catch (e: Exception) { }
         android.util.Log.i("mshmem", line)
     }
@@ -142,18 +189,16 @@ class MemGuard {
 
     private fun fdSummary(pid: Int): String {
         val fs = File("/proc/$pid/fd").list() ?: return "fd=denied"
-        var syn = 0; var dmb = 0; var mal = 0; var sck = 0; var other = 0
+        var syn = 0; var dmb = 0; var mal = 0
         for (f in fs) {
             val t = try { Os.readlink("/proc/$pid/fd/$f") } catch (e: Exception) { continue }
             when {
                 t.contains("sync_file") -> syn++
                 t.contains("dmabuf") || t.contains("dma_heap") -> dmb++
                 t.contains("/dev/mali") -> mal++
-                t.startsWith("socket:") -> sck++
-                else -> other++
             }
         }
-        return "fd=${fs.size}(syn=$syn,dmb=$dmb,mal=$mal,sck=$sck,o=$other)"
+        return "($syn/$dmb/$mal)"
     }
 
     private fun smapsSummary(pid: Int): String {
@@ -182,17 +227,20 @@ class MemGuard {
                 }
             }
         } catch (e: Exception) {
-            return "smaps=err(${e.javaClass.simpleName})"
+            return "smaps=err"
         }
         fun m(k: String) = "${(rss[k] ?: 0L) / 1024}M"
-        return "smapsSum=${sumKb / 1024}M[mali=${m("mali")} dmb=${m("dmb")} arena=${m("arena")} mfd=${m("mfd")} file=${m("file")} anon=${m("anon")}]"
+        return "smapsSum=${sumKb / 1024}M(m=${m("mali")},d=${m("dmb")},f=${m("file")},a=${m("anon")})"
     }
 
     companion object {
         private val TRIM_BUNDLES = listOf(
             "com.huawei.hms.adsservice", "com.huawei.hmos.spamshield", "com.ohos.mms", "com.ohos.telephonydataability",
             "com.huawei.hmos.cellbroadcast", "com.huawei.hmsapp.intelligent", "com.huawei.hmos.aidispatchservice",
-            "com.huawei.hmos.aidataservice", "com.huawei.hms.pafservice", "com.huawei.hmos.hiviewcare"
+            "com.huawei.hmos.aidataservice", "com.huawei.hms.pafservice", "com.huawei.hmos.hiviewcare",
+            "com.huawei.hmos.brid", "com.huawei.hmos.vassistant", "com.huawei.hmos.clouddrive", "com.huawei.hmos.superdevice",
+            "com.huawei.hmos.health.core", "com.huawei.hmos.ecaengine", "com.huawei.hmos.hsdr", "com.huawei.hmos.fut",
+            "com.huawei.hmos.asde", "com.huawei.hmos.skytone"
         )
     }
 }

@@ -263,7 +263,6 @@ static void auto_oom(){
     for(i=0;junk[i];i++)if(has_sub(p,junk[i])){ adj=950; break; }
     if(cur>=adj)break;
     vn=0; x=adj; do v[vn++]='0'+x%10; while(x/=10); for(i=0;i<vn/2;i++){ char c=v[i]; v[i]=v[vn-1-i]; v[vn-1-i]=c; }
-    say("oom_set: pid=%d ppid=%d init=%d adj=%d->%d %s\n",(u64)(u32)sc(N_getpid),(u64)(u32)sc(173),(u64)(arena_have()?A->init_pid:0),(u64)(u32)cur,(u64)(u32)adj,(u64)p);
     wf=sc(N_openat,-100,(u64)"/proc/self/oom_score_adj",1,0); if(wf>=0){ sc(N_write,wf,(u64)v,vn); sc(N_close,wf); }
   }while(0);
   __atomic_clear(&lock,__ATOMIC_RELEASE);
