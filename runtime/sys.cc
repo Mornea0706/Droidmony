@@ -103,6 +103,76 @@ static bool passcred;
 #define P(n) Path p##n; if(int e=tr((const char*)x[n],p##n))return e
 // An app's "/" is only a table (see "mounts"): its working directory is the nearly empty folder below it. So a name without a leading slash is looked up from the
 // directory's name in that tree, not by the kernel: the UI framework loads the material of its glass as "system/lib64/libhdsmaterialimpl.z.so".
+
+// Pure read-only Mali ioctl/mmap accounting (writes append-only to run/malidiag.log via raw syscalls).
+extern const char* prog;
+static unsigned char mali_fd_flags[1024];
+static u64 mc_aN, mc_aB, mc_cB, mm_n, mm_b, mf_n, mf_ok, mf_e22, mf_bad, mf_err, mf_last_err, mf_last_addr, mi_n, mi_b;
+static u64 mb0_n, mb0_b, mb1_n, mb1_b, mb2_n, mb2_b, mb3_n, mb3_b;
+struct McSlot{ u32 c; u64 n; }; static McSlot mc_slots[32];
+static u64 mc_lastMs;
+static void mp_s(char* b,int&n,const char*s){ int i=0; while(s[i]) b[n++]=s[i++]; }
+static void mp_u(char* b,int&n,u64 v){ char t[24]; int k=0; do t[k++]=(char)('0'+v%10); while(v/=10); while(k) b[n++]=t[--k]; }
+static void mp_h(char* b,int&n,u64 v){ char t[20]; int k=0; do t[k++]="0123456789abcdef"[v&15]; while(v>>=4); b[n++]='0'; b[n++]='x'; while(k) b[n++]=t[--k]; }
+static bool is_mali_fd(u64 f){ return f<1024 && mali_fd_flags[f]; }
+static void mali_note_open(const char* g, i64 r){ if(r<0||r>=1024||!g)return; if(eq(g,"/dev/mali0")) mali_fd_flags[r]=1; else if(mali_fd_flags[r]) mali_fd_flags[r]=0; }
+static void mali_flush_chk(){
+  u64 now=0; struct { long s,ns; } ts; ts.s=0; ts.ns=0; if(!sc(N_clock,1,(u64)&ts)) now=(u64)ts.s*1000+(u64)ts.ns/1000000;
+  static volatile u32 busy=0;
+  if(now-mc_lastMs<5000) return;
+  if(__sync_lock_test_and_set(&busy,1)) return;
+  if(now-mc_lastMs<5000){ __sync_lock_release(&busy); return; }
+  mc_lastMs=now;
+  u64 aN=__atomic_exchange_n(&mc_aN,0,__ATOMIC_RELAXED), aB=__atomic_exchange_n(&mc_aB,0,__ATOMIC_RELAXED), cB=__atomic_exchange_n(&mc_cB,0,__ATOMIC_RELAXED);
+  u64 mn=__atomic_exchange_n(&mm_n,0,__ATOMIC_RELAXED), mb=__atomic_exchange_n(&mm_b,0,__ATOMIC_RELAXED);
+  u64 fn=__atomic_exchange_n(&mf_n,0,__ATOMIC_RELAXED), fok=__atomic_exchange_n(&mf_ok,0,__ATOMIC_RELAXED), f22=__atomic_exchange_n(&mf_e22,0,__ATOMIC_RELAXED), fbad=__atomic_exchange_n(&mf_bad,0,__ATOMIC_RELAXED);
+  u64 ferr=__atomic_exchange_n(&mf_err,0,__ATOMIC_RELAXED), flast=__atomic_exchange_n(&mf_last_addr,0,__ATOMIC_RELAXED);
+  u64 iN=__atomic_exchange_n(&mi_n,0,__ATOMIC_RELAXED), iB=__atomic_exchange_n(&mi_b,0,__ATOMIC_RELAXED);
+  u64 b0n=__atomic_exchange_n(&mb0_n,0,__ATOMIC_RELAXED), b0b=__atomic_exchange_n(&mb0_b,0,__ATOMIC_RELAXED);
+  u64 b1n=__atomic_exchange_n(&mb1_n,0,__ATOMIC_RELAXED), b1b=__atomic_exchange_n(&mb1_b,0,__ATOMIC_RELAXED);
+  u64 b2n=__atomic_exchange_n(&mb2_n,0,__ATOMIC_RELAXED), b2b=__atomic_exchange_n(&mb2_b,0,__ATOMIC_RELAXED);
+  u64 b3n=__atomic_exchange_n(&mb3_n,0,__ATOMIC_RELAXED), b3b=__atomic_exchange_n(&mb3_b,0,__ATOMIC_RELAXED);
+  char line[1400]; int n=0;
+  mp_s(line,n,"mstat prog="); if(prog){ const char*bs=prog; for(const char*q=prog;*q;q++)if(*q=='/')bs=q+1; mp_s(line,n,bs); }
+  mp_s(line,n," pid="); mp_u(line,n,(u64)mypid());
+  mp_s(line,n," | allocN="); mp_u(line,n,aN); mp_s(line,n," allocMB="); mp_u(line,n,aB>>20); mp_s(line,n," commitMB="); mp_u(line,n,cB>>20);
+  mp_s(line,n," mmapN="); mp_u(line,n,mn); mp_s(line,n," mapMB="); mp_u(line,n,mb>>20);
+  mp_s(line,n," | impN="); mp_u(line,n,iN); mp_s(line,n," impMB="); mp_u(line,n,iB>>20);
+  mp_s(line,n," | freeN="); mp_u(line,n,fn); mp_s(line,n," freeOK="); mp_u(line,n,fok); mp_s(line,n," freeE22="); mp_u(line,n,f22); mp_s(line,n," freeOtherErr="); mp_u(line,n,fbad);
+  mp_s(line,n," lastErr="); mp_u(line,n,ferr); mp_s(line,n," lastFreeAddr="); mp_h(line,n,flast);
+  mp_s(line,n," | vaSameN="); mp_u(line,n,b1n); mp_s(line,n," vaSameMB="); mp_u(line,n,b1b>>20);
+  mp_s(line,n," exN="); mp_u(line,n,b2n); mp_s(line,n," exMB="); mp_u(line,n,b2b>>20);
+  mp_s(line,n," growN="); mp_u(line,n,b3n); mp_s(line,n," growMB="); mp_u(line,n,b3b>>20);
+  mp_s(line,n," otherAllocMB="); mp_u(line,n,b0b>>20);
+  mp_s(line,n," | cmds:"); int written=0;
+  for(int i=0;i<32&&written<10;i++) if(mc_slots[i].n){ u64 cn=__atomic_exchange_n(&mc_slots[i].n,0,__ATOMIC_RELAXED); if(!cn)continue; mp_h(line,n,mc_slots[i].c); mp_s(line,n,"("); mp_u(line,n,cn); mp_s(line,n,") "); written++; }
+  line[n++]='\n';
+  char path[320]; memcpy(path,root,rootlen); memcpy(path+rootlen,"/../run/malidiag.log",21); path[rootlen+20]=0;
+  // fix exact length: "/../run/malidiag.log" is 20 chars
+  path[rootlen]=0; 
+  int pn=rootlen; const char*suf="/../run/malidiag.log"; for(int i=0;suf[i];i++) path[pn++]=suf[i]; path[pn]=0;
+  i64 f=sc(N_openat,-100,(u64)path,02101|02000000,0600);
+  if(f>=0){ sc(N_write,f,(u64)line,n); sc(N_close,f); }
+  __sync_lock_release(&busy);
+}
+static void mali_note_ioctl(u64 fd,u32 c,u64 arg,u64 ip,u64 ic,i64 r){
+  if(!is_mali_fd(fd))return;
+  u32 nr=(c>>8)&255;
+  u32 idx=(c>>8)&31; if(!mc_slots[idx].c)mc_slots[idx].c=c; __atomic_add_fetch(&mc_slots[idx].n,1,__ATOMIC_RELAXED);
+  if(nr==5){ __atomic_add_fetch(&mc_aN,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mc_aB,ip*4096,__ATOMIC_RELAXED); __atomic_add_fetch(&mc_cB,ic*4096,__ATOMIC_RELAXED);
+    if(!r&&arg){ u64 of=((u64*)arg)[0];
+      if(of&(1ULL<<4)){ __atomic_add_fetch(&mb2_n,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mb2_b,ip*4096,__ATOMIC_RELAXED); }
+      else if(of&(1ULL<<9)){ __atomic_add_fetch(&mb3_n,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mb3_b,ip*4096,__ATOMIC_RELAXED); }
+      else if(of&(1ULL<<13)){ __atomic_add_fetch(&mb1_n,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mb1_b,ip*4096,__ATOMIC_RELAXED); }
+      else { __atomic_add_fetch(&mb0_n,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mb0_b,ip*4096,__ATOMIC_RELAXED); }
+    }
+  } else if(nr==7){ __atomic_add_fetch(&mf_n,1,__ATOMIC_RELAXED); if(r==0)__atomic_add_fetch(&mf_ok,1,__ATOMIC_RELAXED); else if(r==-22)__atomic_add_fetch(&mf_e22,1,__ATOMIC_RELAXED); else __atomic_add_fetch(&mf_bad,1,__ATOMIC_RELAXED);
+    if(r<0){ __atomic_store_n(&mf_err,(u64)(-r),__ATOMIC_RELAXED); __atomic_store_n(&mf_last_addr,arg?((u64*)arg)[0]:0,__ATOMIC_RELAXED); } }
+  else if(nr==22){ if(!r&&arg){ u64 vp=((u64*)arg)[2]; __atomic_add_fetch(&mi_n,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mi_b,vp*4096,__ATOMIC_RELAXED); } }
+  mali_flush_chk();
+}
+static void mali_note_mmap(u64 fd,u64 len,i64 r){ if(!is_mali_fd(fd)||r<0)return; __atomic_add_fetch(&mm_n,1,__ATOMIC_RELAXED); __atomic_add_fetch(&mm_b,len,__ATOMIC_RELAXED); mali_flush_chk(); }
+
 static i64 go(u64*x);
 // madvise(MADV_DONTNEED) for the last pages of a library: Android kernels with "page size compat" from before autumn 2025 look up which file the call comes from, in 64 bytes, and
 // read the error as a name if its path is longer. Every path in a container is, and the whole phone restarts. So these calls come from a page that belongs to no file (whole pages of
@@ -160,7 +230,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r;
   case 5: case 6: case 8: case 9: case 11: case 12: case 14: case 15:{ P(0); if(pre((const char*)x[1],"security."))return label(nr,(u64)p0.p,x);  return sc(nr,(u64)p0.p,x[1],x[2],x[3],x[4]); }
   case 7: case 10: return x[1]&&pre((const char*)x[1],"security.")?label(nr,x[0],x):sc(nr,x[0],x[1],x[2],x[3],x[4]);
   case 17:{ i64 r=sc(17,x[0],x[1]); if(r<=0)return r; r=back((char*)x[0],r-1); ((char*)x[0])[r]=0; return r+1; }
-  case 29:{ i64 r; if(net_ioctl((u32)x[1],x[2],r))return r; if(dev_ioctl(x[0],(u32)x[1],x[2],r))return r; r=sc(29,x[0],x[1],x[2]); return (r==-25||r==-13)&&dev_yes(x[0])?0:r; }
+  case 29:{ u32 c=(u32)x[1]; i64 r; if(net_ioctl(c,x[2],r))return r; if(dev_ioctl(x[0],c,x[2],r))return r; u64 ip=0,ic=0; if(is_mali_fd(x[0])&&((c>>8)&255)==5&&x[2]){ u64*a=(u64*)x[2]; ip=a[0]; ic=a[1]; } r=sc(29,x[0],c,x[2]); if(is_mali_fd(x[0]))mali_note_ioctl(x[0],c,x[2],ip,ic,r); return (r==-25||r==-13)&&dev_yes(x[0])?0:r; }
   case 27:{ P(1); return sc(27,x[0],(u64)p1.p,x[2]); }
   case 33:{ P(1); i64 r=sc(33,x[0],(u64)p1.p,x[2],x[3]); const u64 k=(x[2]>>12)&15; if((r!=-13&&r!=-1)||(k!=1&&k!=12))return r; i64 f=sc(N_openat,x[0],(u64)p1.p,0301|02000000,0600); if(f>=0)sc(N_close,f); return f<0?f:0; }
   case 53:{ Path p1; if(int e=tr((const char*)x[1],p1,true))return e; u64 m=profile_mode((i64)x[0],p1.p,(const char*)x[1],x[2],true); return sc(53,x[0],(u64)p1.p,m); } case 34: case 35:{ P(1); u64 m=nr==34?profile_mode((i64)x[0],p1.p,(const char*)x[1],x[2],false):x[2]; i64 r=sc(nr,x[0],(u64)p1.p,m); return pre(p1.p,root)&&pre(p1.p+rootlen,"/dev/")?group(nr,p1.p,m,r):r; } case 48:{ P(1); return sc(48,x[0],(u64)p1.p,x[2]); }
@@ -194,7 +264,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r;
     struct Quota{ u64 limits_and_usage[8]; u32 valid,pad; };
     memset((void*)x[3],0,sizeof(Quota)); return 0; }
   case 56:{ const char*g=(const char*)x[1]; if(ns&&ns->rl&&ids.e>=10000&&g&&g[0]=='/'&&!g[1]&&!(x[2]&010000000))return -13; /* an app may pass through its root directory but not list it; the UI framework tells by this whether its files are unpacked */
-    if(g&&(pre(g,"/dev/")||pre(g,"/sys/fs/selinux/")||pre(g,"/proc/"))){ i64 r=dev_open(g,(int)x[2]); if(r!=-ENOENT)return r; } Path p1; if(int e=tr(g,p1,(x[2]&3)!=0))return e; return sc(56,x[0],(u64)p1.p,x[2],x[3]); }
+    if(g&&(pre(g,"/dev/")||pre(g,"/sys/fs/selinux/")||pre(g,"/proc/"))){ i64 r=dev_open(g,(int)x[2]); if(r!=-ENOENT){ mali_note_open(g,r); return r; } } Path p1; if(int e=tr(g,p1,(x[2]&3)!=0))return e; i64 r=sc(56,x[0],(u64)p1.p,x[2],x[3]); mali_note_open(g,r); return r; }
   case 437:{ P(1); return sc(437,x[0],(u64)p1.p,x[2],x[3]); }
   case 78:{ const char*g=(const char*)x[1]; if(eq(g,"/proc/self/exe")){ extern const char*prog; u64 l=strlen(prog); if(l>x[3])l=x[3]; memcpy((void*)x[2],prog,l); return l; } P(1); if(lent(x[0],p1.p))return -EINVAL; i64 r=sc(78,x[0],(u64)p1.p,x[2],x[3]); return r>0?back((char*)x[2],r):r; }
   case 79:{ P(1); i64 r=sc(79,x[0],(u64)p1.p,x[2],x[3]); if(!r&&x[3]&0x100&&(((St*)x[2])->mode&0170000)==0120000&&lent(x[0],p1.p))r=sc(79,x[0],(u64)p1.p,x[2],x[3]&~0x100ul); return own(r,x[2],Of(x[0],p1.p)); } case 80:{ i64 r=own(sc(80,x[0],x[1]),x[1],Of(x[0],0)); St*s=(St*)x[1]; if(!r&&s&&((!s->nlink&&(s->mode&0170000)==0100000)||!(s->mode&0170000))){ char l[48]="/proc/self/fd/",t[24]; char*w=l+14; int k=0; u64 v=x[0]; do t[k++]='0'+v%10; while(v/=10); while(k)*w++=t[--k]; *w=0; char g[32]; i64 n=sc(78,-100,(u64)l,(u64)g,31); g[n>0?n:0]=0; if((s->mode&0170000)==0100000&&pre(g,"/memfd:ashmem")){ s->mode=020666; s->rdev=10<<8|58; } else if(!(s->mode&0170000)&&eq(g,"anon_inode:sync_file")){ s->mode|=0020000; } } return r; } // libutils wants /dev/ashmem as a device; Flutter OHOS checks S_ISCHR on anon_inode:sync_file
@@ -225,6 +295,6 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r;
   case 211:{ i64 z; if(net_sendmsg(x,z))return z; u64 h[7]; memcpy(h,(void*)x[1],56); if(!h[0])return sc(211,x[0],x[1],x[2]); Sun o; char g[110]; u64 len=(u32)h[1]; h[0]=sun(h[0],len,o,g); h[1]=len; return sc(211,x[0],(u64)h,x[2]); }
   case 221: return do_exec((const char*)x[0],(char**)x[1],(char**)x[2]); case 280: return net_bpf((int)x[0],(u32*)x[1],x[2]); case 281: return -ENOSYS;
   case 233: return advise(x[0],x[1],x[2]);
-  case 222:{ bool m; i64 r=binder_mmap(x,m); if(m)return r; } return sc(222,x[0],x[1],x[2]&7,x[3]&~0x1040ul,x[4],x[5]);
+  case 222:{ bool m; i64 r=binder_mmap(x,m); if(m)return r; } { i64 r=sc(222,x[0],x[1],x[2]&7,x[3]&~0x1040ul,x[4],x[5]); if(is_mali_fd(x[4]))mali_note_mmap(x[4],x[1],r); return r; }
   } return sc(nr,x[0],x[1],x[2],x[3],x[4],x[5]); }
 extern "C" i64 rt_sys(u64*x){ if(!trace)return go(x); u64 a=x[0],b=x[1],c=x[2],nr=x[8]; i64 r=go(x); bool p0=nr==221||nr==49||nr==43,p1=nr==56||nr==79||nr==48||nr==439||nr==78||nr==291||nr==34||nr==35; say("[%d] %s/%d(%x%s%s, %x%s%s, %x) = %d\n",sc(N_gettid),name(nr),nr,a,p0?" ":"",p0?(char*)a:"",b,p1?" ":"",p1?(char*)b:"",c,r); return r; }
