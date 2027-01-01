@@ -47,8 +47,26 @@ static void paint(Held*q,u32*out,int w,int h){ for(u32 i=0;i<q->n;i++){ DLayer&d
   float kx=(float)q->w/(float)w,ky=(float)q->h/(float)h,dw=(float)d.dst[2],dh=(float)d.dst[3]; int turn=(int)(d.flags>>2&3); for(int y=0;y<h;y++){ float py=((float)y+.5f)*ky-(float)d.dst[1]; if(py<0||py>=(float)d.dst[3])continue; for(int x=0;x<w;x++){ float px=((float)x+.5f)*kx-(float)d.dst[0]; if(px<0||px>=(float)d.dst[2])continue; u32 c[4]={d.color&255,d.color>>8&255,d.color>>16&255,255};
       if(mem){ u32 s[4]={}; for(int j=0;j<9;j++){ float u=(px+(float)(j%3-1)*kx/3)/dw,v0=(py+(float)(j/3-1)*ky/3)/dh; unturn(turn,u,v0); int ux=d.crop[0]+(int)(u*(float)d.crop[2]),uy=d.crop[1]+(int)(v0*(float)d.crop[3]); if(ux<0)ux=0; if(uy<0)uy=0; if(ux>=(int)a.stride)ux=(int)a.stride-1; if(uy>=(int)a.h)uy=(int)a.h-1; u32 v=((u32*)mem)[(size_t)uy*a.stride+(size_t)ux]; if(a.format==0x2b){ s[0]+=v>>2&255; s[1]+=v>>12&255; s[2]+=v>>22&255; s[3]+=(v>>30)*85; } else { s[0]+=v&255; s[1]+=v>>8&255; s[2]+=v>>16&255; s[3]+=v>>24; } } for(int k=0;k<4;k++)c[k]=s[k]/9; if(d.flags&2||a.format==2)c[3]=255; }
       u32 al=(u32)(d.alpha*256),o=out[y*w+x],left=256-(c[3]*al>>8)*256/255,r=0; for(int k=0;k<3;k++){ u32 was=o>>(16-8*k)&255,v=(c[k]*(d.flags&1?c[3]*al/255:al)+was*left)>>8; r|=(v>255?255:v)<<(16-8*k); } out[y*w+x]=r|0xff000000; } } if(mem)AHardwareBuffer_unlock(b->b,nullptr); } }
-struct Flight{ Scr*z; u64 seq; int n; struct{ SC*s; u64 old; }l[D_MAXL]; };
-static void complete(void*p,Stats*st){ Flight*f=(Flight*)p; for(int i=0;i<f->n;i++){ int fd=ASurfaceTransactionStats_getPreviousReleaseFenceFd(st,f->l[i].s); ASurfaceControl_release(f->l[i].s); if(fd>=0){ pollfd q={fd,1,0}; poll(&q,1,100); close(fd); } if(f->l[i].old)buf_drop(f->l[i].old,1,false); } tell(*f->z,D_DONE,f->seq); delete f; }
+struct Flight{ Scr*z; u64 seq; int n; struct{ SC*s; u64 old; }l[D_MAXL]; int rfd[D_MAXL]; };
+// The on-complete callback of SurfaceFlinger must never wait on fences itself: when a fence stalls, polling inside it
+// freezes the callback thread and backs up frames. Take the fds and hand the whole flight to one worker thread, in order,
+// so D_DONE still follows frame order.
+static Flight* dq[64]; static u32 dqh, dqt; static volatile u32 dseq; static Lk dql;
+static void*done_serve(void*){
+  for(;;){
+    Flight*f=nullptr; dql.lock(); if(dqh!=dqt)f=dq[dqt++&63]; dql.unlock();
+    if(!f){ u32 s=__atomic_load_n(&dseq,__ATOMIC_ACQUIRE); syscall(98,&dseq,128,s,nullptr,nullptr,0); continue; }
+    pollfd pf[D_MAXL]; int n=0; for(int i=0;i<f->n&&i<D_MAXL;i++)if(f->rfd[i]>=0){ pf[n]={f->rfd[i],1,0}; n++; }
+    if(n)poll(pf,n,100);
+    for(int i=0;i<f->n&&i<D_MAXL;i++){ ASurfaceControl_release(f->l[i].s); if(f->rfd[i]>=0)close(f->rfd[i]); if(f->l[i].old)buf_drop(f->l[i].old,1,false); }
+    tell(*f->z,D_DONE,f->seq); delete f;
+  }
+  return nullptr;
+}
+static void complete(void*p,Stats*st){
+  Flight*f=(Flight*)p; for(int i=0;i<f->n&&i<D_MAXL;i++)f->rfd[i]=ASurfaceTransactionStats_getPreviousReleaseFenceFd(st,f->l[i].s);
+  for(;;){ dql.lock(); if(dqh-dqt<64){ dq[dqh++&63]=f; __atomic_add_fetch(&dseq,1,__ATOMIC_RELEASE); dql.unlock(); syscall(98,&dseq,129,1,nullptr,nullptr,0); return; } dql.unlock(); usleep(2000); }
+}
 // Every picture gets a refresh of the panel of its own. Given to Android as soon as they were finished, a fifth of the pictures of a fluent movement came in pairs for the
 // same refresh: Android dropped the first of the two and the next refresh had none.
 static u64 beat_at,beat_len=8333333;
@@ -72,7 +90,15 @@ static bool layer(Scr&z,Tx*t,u32 i,const DLayer&d,int*fence){
   return true;
 }
 // The picture goes to Android only when the GPU has finished it: with the fence alone the panel showed pictures that were still being drawn (flicker that no recording shows).
-static void show(Scr&z,DMsg&m,int*fds,int nf){ for(int i=0;i<nf;i++){ pollfd q={fds[i],1,0}; poll(&q,1,1000); }
+// Wait for the fences of a frame together with one small budget instead of up to a second per fence in a row: with a slow
+// fence the old loop held the display socket thread for seconds and filled composer's 16-frame queue. On timeout the fence
+// still goes to Android with the buffer, and we note it so the log shows when GPU fences stall.
+static void wait_fences(int*fds,int nf){
+  pollfd pf[64]; int n=0; for(int i=0;i<nf&&n<64;i++)if(fds[i]>=0){ pf[n]={fds[i],1,0}; n++; }
+  if(!n)return; poll(pf,n,80); int miss=0; for(int i=0;i<n;i++)if(!(pf[i].rev&1))miss++;
+  if(miss){ static u64 last=0; timespec x; clock_gettime(1,&x); u64 ms=(u64)x.s*1000+(u64)x.n/1000000; if(ms-last>1000){ last=ms; LOG("fence slow: %d of %d not ready after 80ms",miss,n); } }
+}
+static void show(Scr&z,DMsg&m,int*fds,int nf){ wait_fences(fds,nf);
   if(z.pace&&z.pace*2<=z.HZ){ timespec x; clock_gettime(1,&x); u64 at=(u64)x.s*1000000000+(u64)x.n,next=z.before+1000000000/(u32)z.pace; if(next>at&&next-at<100000000){ usleep((u32)((next-at)/1000)); at=next; } z.before=at; } // small, in the app's pages: HarmonyOS waits with the next picture until this one was taken
   z.sl.lock(); if(!z.visible||!z.root){ z.sl.unlock(); for(int i=0;i<nf;i++)close(fds[i]); tell(z,D_DONE,m.seq); return; }
   Tx*t=ASurfaceTransaction_create(); Flight*f=new Flight; f->z=&z; f->seq=m.seq; bool used[D_MAXL+1]={}; if(m.n>D_MAXL)m.n=D_MAXL; { if(!frames++)LOG("first picture: %u layers",m.n); timespec x; clock_gettime(1,&x); __atomic_store_n(&pulse,((u64)x.s*1000000+(u64)x.n/1000)<<20|(frames&0xfffff),__ATOMIC_RELAXED); } z.now_n=m.n; z.count++; memcpy(z.now_l,m.l,m.n*sizeof(DLayer));
@@ -193,7 +219,7 @@ static void*serve(void*p){ int s=(int)(long)p; Scr*z=S; DMsg*m=new DMsg; Snd*snd
   cl.lock(); if(z->comp==s)z->comp=-1; cl.unlock(); sound_end(snd); close(s); delete m; return nullptr; }
 static void*door(void*p){ int l=(int)(long)p; for(;;){ int s=accept4(l,nullptr,nullptr,02000000); if(s<0){ usleep(10000); continue; } u32 who[3]={0,~0u,0},n=12; getsockopt(s,1,17,who,&n); long t; if(who[1]!=getuid()||pthread_create(&t,nullptr,serve,(void*)(long)s))close(s); } return nullptr; }
 // the address: the one the runtime makes of MSHDISP (runtime/sys.cc, sun()), with the number of this run of HarmonyOS in it
-J int Java_moe_n4tsu_ash_Main_listen(void*,void*,long magic){ static int l=-1; static bool on; int old=l; l=socket(1,5|02000000,0); struct{ unsigned short fam; char p[108]; }a; memset(&a,0,sizeof a); a.fam=1; a.p[1]='m'; for(int i=0;i<8;i++)a.p[2+i]="0123456789abcdef"[(u64)magic>>(60-4*i)&15]; size_t k=strlen(MSHDISP); memcpy(a.p+10,MSHDISP,k); if(bind(l,&a,(u32)(2+10+k))||listen(l,64)){ int e=*__errno(); LOG("listen: %d",e); return e; } (void)old; long t; pthread_create(&t,nullptr,door,(void*)(long)l); if(!on){ on=true; pthread_create(&t,nullptr,beats,nullptr); } return 0; }
+J int Java_moe_n4tsu_ash_Main_listen(void*,void*,long magic){ static int l=-1; static bool on; int old=l; l=socket(1,5|02000000,0); struct{ unsigned short fam; char p[108]; }a; memset(&a,0,sizeof a); a.fam=1; a.p[1]='m'; for(int i=0;i<8;i++)a.p[2+i]="0123456789abcdef"[(u64)magic>>(60-4*i)&15]; size_t k=strlen(MSHDISP); memcpy(a.p+10,MSHDISP,k); if(bind(l,&a,(u32)(2+10+k))||listen(l,64)){ int e=*__errno(); LOG("listen: %d",e); return e; } (void)old; long t; pthread_create(&t,nullptr,door,(void*)(long)l); if(!on){ on=true; pthread_create(&t,nullptr,beats,nullptr); pthread_create(&t,nullptr,done_serve,nullptr); } return 0; }
 J int Java_moe_n4tsu_ash_Main_asleep(void*,void*){ return off(); }
 // waits until it changes
 J int Java_moe_n4tsu_ash_Main_brightness(void*,void*){ u64 o; read(LF,&o,8); return __atomic_load_n(&lit_n,__ATOMIC_ACQUIRE); }

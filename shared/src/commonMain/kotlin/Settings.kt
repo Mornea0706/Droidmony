@@ -70,10 +70,12 @@ class Settings(text: String = "") {
         const val BG_RUN = "background.run"
         /** Whether Droidmony keeps playing sound (and recording) while in the background. */
         const val BG_AUDIO = "background.audio"
+        /** Lower kill priority of display processes and periodically stop unused ad/SMS bundles through HarmonyOS. */
+        const val MEM_TRIM = "mem.trim"
 
         val DEFAULTS = mapOf(
             KIND to "phone", AWAKE to "1", CAMERA to "1", MIC to "1", LOOK to "natural", STRENGTH to "100", SIZE to "auto", FULL to "1", VOLUME to "1",
-            OVERLAY to "0", PIP to "0", GLASS to "0", CUTOUT to "auto", HDR to "0", NOTES to "1", JOURNAL to "0", KEEP_SIG to "0", NET to "auto", AUTOSTART to "0", MENU to "swipe", CHECK to "1", KEEP_ZIP to "0", BG_RUN to "1", BG_AUDIO to "1",
+            OVERLAY to "0", PIP to "0", GLASS to "0", CUTOUT to "auto", HDR to "0", NOTES to "1", JOURNAL to "0", KEEP_SIG to "0", NET to "auto", AUTOSTART to "0", MENU to "swipe", CHECK to "1", KEEP_ZIP to "0", BG_RUN to "1", BG_AUDIO to "1", MEM_TRIM to "1",
         )
     }
 }

@@ -49,6 +49,7 @@ import java.io.File
             switch(R.drawable.ic_notifications, t(R.string.notifications_on_android), t(R.string.notifications_on_android_note), s.on(Settings.NOTES)) { set(Settings.NOTES, if (it) "1" else "0"); if (it) askNotes(home) } }
         Group(t(R.string.time_system)) { tap(R.drawable.ic_schedule, t(R.string.time_zone), s[Settings.ZONE].ifEmpty { t(R.string.as_androids_system, java.util.TimeZone.getDefault().id) }) { zones = true } }
         Group(t(R.string.deeper)) {
+            switch(R.drawable.ic_memory, t(R.string.memory_protection), t(R.string.memory_protection_note), s.on(Settings.MEM_TRIM), set = yes(Settings.MEM_TRIM))
             tap(R.drawable.ic_tune, t(R.string.parameters), "const.*, persist.* …") { open("para") }
             tap(R.drawable.ic_folder, t(R.string.system_files), t(R.string.the_original_of_a_changed)) { open("files") }
             switch(R.drawable.ic_bug_report, t(R.string.developer_mode), t(R.string.from_the_next_start), developer, enabled = !l.on(d.id)) { on -> dev.parentFile?.mkdirs(); Store.write(dev, "const.security.developermode.state=$on\n"); developer = on } }

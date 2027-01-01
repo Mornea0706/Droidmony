@@ -808,4 +808,6 @@
     <string name="there_is_already_one">There is already something with this name</string>
     <string name="sync_hotspot">Sync personal hotspot (Shizuku)</string>
     <string name="sync_hotspot_note">Allow this container to control the Android hotspot and see connected devices’ names, IP addresses and MAC addresses when available. Android keeps its hotspot settings. Turning it off disconnects clients.</string>
+    <string name="memory_protection">Background memory protection</string>
+    <string name="memory_protection_note">Prioritizes display and input processes over background apps and stops unused ad, SMS and cell-broadcast apps through HarmonyOS.</string>
 </resources>

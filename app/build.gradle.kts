@@ -7,7 +7,7 @@ android {
     defaultConfig { applicationId = "moe.n4tsu.ash"; minSdk = 31; targetSdk = 36; versionCode = gitCode; versionName = "0.3.0"; ndk { abiFilters += "arm64-v8a" } }
     // the key the app on the phone was signed with: with another one Android would want it removed first, and HarmonyOS' data with it. build.sh sets these
     signingConfigs { create("own") { val pass = System.getenv("DROIDMONY_KEY_PASS") ?: "android"; storeFile = file(System.getenv("DROIDMONY_KEY") ?: out.resolve("debug.jks").path); storePassword = pass; keyPassword = pass; keyAlias = System.getenv("DROIDMONY_KEY_ALIAS") ?: "msh" } }
-    buildTypes { configureEach { signingConfig = signingConfigs["own"]; isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro") } }
+    buildTypes { configureEach { signingConfig = signingConfigs["own"]; isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro") }; named("release") { isDebuggable = true } }
     sourceSets["main"].apply { jniLibs.directories.add(out.resolve("jni").path); assets.directories.add(out.resolve("assets").path) }
     packaging {
         dex { useLegacyPackaging = true }

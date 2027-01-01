@@ -1,8 +1,67 @@
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
-index aad56a3..382aa65 100644
+index aad56a3..f8f2e83 100644
 --- a/src/panfrost/lib/kmod/kbase_kmod.c
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -2528,6 +2528,8 @@ kbase_kmod_bo_import_host(struct pan_kmod_dev *dev, void *host_ptr,
+@@ -1556,21 +1556,7 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
+          .stream_fd = -1,
+       },
+    };
+-   struct base_kcpu_command commands[2] = {
+-      {
+-         .type = BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION,
+-         .info.cqs_wait_operation = {
+-            .objs = (uintptr_t)waits,
+-            .nr_objs = count,
+-         },
+-      },
+-      {
+-         .type = BASE_KCPU_COMMAND_TYPE_FENCE_SIGNAL,
+-         .info.fence = {
+-            .fence = (uintptr_t)&fence,
+-         },
+-      },
+-   };
++   struct base_kcpu_command commands[ARRAY_SIZE(waits) + 1] = {0};
+ 
+    if (!kbase_dev->is_csf) {
+       errno = ENOTSUP;
+@@ -1593,7 +1579,26 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
+          .operation = BASEP_CQS_WAIT_OPERATION_GT,
+          .data_type = BASEP_CQS_DATA_TYPE_U64,
+       };
++      /* msh: one wait per command, never several. When a fence is not
++       * signalled within 2 s, Arm's driver writes every waiting command into
++       * a buffer of 256 bytes, with snprintf() and no check of what is left
++       * (kbasep_csf_sync_kcpu_debugfs_print_queue). One wait takes up to 141
++       * of them, three take 359: the kernel then stops. The KCPU queue is
++       * worked off in order, so the fence still comes after all of them. */
++      commands[i] = (struct base_kcpu_command){
++         .type = BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION,
++         .info.cqs_wait_operation = {
++            .objs = (uintptr_t)&waits[i],
++            .nr_objs = 1,
++         },
++      };
+    }
++   commands[count] = (struct base_kcpu_command){
++      .type = BASE_KCPU_COMMAND_TYPE_FENCE_SIGNAL,
++      .info.fence = {
++         .fence = (uintptr_t)&fence,
++      },
++   };
+ 
+    simple_mtx_lock(&kbase_dev->kcpu_export.lock);
+    if (!kbase_dev->kcpu_export.valid) {
+@@ -1606,7 +1611,7 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
+       kbase_dev->kcpu_export.valid = true;
+    }
+ 
+-   for (unsigned i = count ? 0 : 1; i < 2; i++) {
++   for (unsigned i = 0; i <= count; i++) {
+       struct kbase_ioctl_kcpu_queue_enqueue enqueue = {
+          .addr = (uintptr_t)&commands[i],
+          .nr_commands = 1,
+@@ -2528,6 +2533,8 @@ kbase_kmod_bo_import_host(struct pan_kmod_dev *dev, void *host_ptr,
     return &kbase_bo->base;
  }
  
@@ -11,7 +70,7 @@ index aad56a3..382aa65 100644
  static struct pan_kmod_bo *
  kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
                           struct pan_kmod_vm *exclusive_vm, int fd,
-@@ -2558,6 +2560,13 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
+@@ -2558,6 +2565,13 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
     if (kmod_flags & PAN_KMOD_BO_FLAG_WB_MMAP)
        import_flags |= BASE_MEM_CACHED_CPU;
  
@@ -74,6 +133,57 @@ index 506e2db..cdf0f1d 100644
        if (!mem->bo) {
           result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
           goto err_destroy_mem;
+diff --git a/src/panfrost/vulkan/panvk_physical_device.c b/src/panfrost/vulkan/panvk_physical_device.c
+index 06c661e..6b54562 100644
+--- a/src/panfrost/vulkan/panvk_physical_device.c
++++ b/src/panfrost/vulkan/panvk_physical_device.c
+@@ -715,6 +715,7 @@ kbase_cpu_sync_signal(UNUSED struct vk_device *device, struct vk_sync *sync,
+ {
+    struct kbase_cpu_sync *ks = container_of(sync, struct kbase_cpu_sync, sync);
+    mtx_lock(&ks->mutex);
++   kbase_sync_file_waiter_free(ks);
+    ks->state = KBASE_CPU_SYNC_SIGNALED;
+    ks->result = VK_SUCCESS;
+    ks->pending_data = NULL;
+@@ -730,6 +731,7 @@ kbase_cpu_sync_reset(UNUSED struct vk_device *device, struct vk_sync *sync)
+    struct kbase_cpu_sync *ks = container_of(sync, struct kbase_cpu_sync, sync);
+    mtx_lock(&ks->mutex);
+    assert(ks->state != KBASE_CPU_SYNC_WAITING);
++   kbase_sync_file_waiter_free(ks);
+    ks->state = KBASE_CPU_SYNC_RESET;
+    ks->result = VK_SUCCESS;
+    ks->pending_data = NULL;
+@@ -761,6 +763,7 @@ panvk_kbase_sync_set_pending(
+     * (e.g. a reused WSI semaphore that was CPU-waited) is legal.  Only an
+     * in-progress wait on the old payload would be a genuine bug. */
+    assert(ks->state != KBASE_CPU_SYNC_WAITING);
++   kbase_sync_file_waiter_free(ks);
+    ks->pending_data = data;
+    ks->pending_wait = wait;
+    memcpy(ks->targets, targets, sizeof(ks->targets));
+@@ -871,12 +874,14 @@ kbase_cpu_sync_wait_one(struct vk_device *device, struct kbase_cpu_sync *ks,
+ 
+          mtx_lock(&ks->mutex);
+          if (result == VK_SUCCESS) {
++            kbase_sync_file_waiter_free(ks);
+             ks->state = KBASE_CPU_SYNC_SIGNALED;
+             ks->pending_data = NULL;
+             ks->pending_wait = NULL;
+          } else if (result == VK_TIMEOUT) {
+             ks->state = KBASE_CPU_SYNC_PENDING;
+          } else {
++            kbase_sync_file_waiter_free(ks);
+             ks->state = KBASE_CPU_SYNC_FAILED;
+             ks->result = result;
+          }
+@@ -964,6 +969,7 @@ kbase_cpu_sync_move(UNUSED struct vk_device *device, struct vk_sync *dst,
+    assert(ks_src->state != KBASE_CPU_SYNC_WAITING);
+    assert(ks_dst->state != KBASE_CPU_SYNC_WAITING);
+ 
++   kbase_sync_file_waiter_free(ks_dst);
+    ks_dst->state = ks_src->state;
+    ks_dst->result = ks_src->result;
+    ks_dst->pending_data = ks_src->pending_data;
 diff --git a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c b/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c
 index 64b7169..502c873 100644
 --- a/src/panfrost/vulkan/panvk_vX_nir_lower_descriptors.c

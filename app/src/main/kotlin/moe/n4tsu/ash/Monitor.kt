@@ -28,6 +28,7 @@ class Monitor(private val c: Context, private val id: String, private val frames
     private var ticks = emptyMap<Int, Long>(); private var ticksAt = 0L; private var memory = 0L; private var memoryAt = 0L; private var last = Meter.Sample(); private var drawn = 0L; private var drawnAt = 0L; private var rx = 0L; private var tx = 0L; private var netAt = 0L; private var said = ""; private var slept = false
 
     private val power = Meter.Power(); private var chip = 0f; private var chipAt = 0L
+    private val memGuard = MemGuard()
     /** The processor's heat sensors, ten at most: each look at one asks the hardware. */
     private val sensors by lazy { (File("/sys/class/thermal").listFiles() ?: emptyArray()).map { Meter.sensor(Store.read(File(it, "type")).trim()) to File(it, "temp") }.filter { it.first > 0 && Store.read(it.second).isNotEmpty() }.groupBy { it.first }.flatMap { (_, l) -> l.sortedBy { it.second.path }.let { x -> x.filterIndexed { i, _ -> i % ((x.size + 4) / 5) == 0 } } } }
 
@@ -76,6 +77,7 @@ class Monitor(private val c: Context, private val id: String, private val frames
         if (!over && t != said) { said = t; try { Store.write(File(run, "state"), t) } catch (e: IOException) { } }
         if (fresh && stage == Stage.READY && Store.conf(c, id)[Settings.APPS].isNotEmpty()) Work.begin(c, id)
         if (overlay) show(s)
+        try { memGuard.tick(c, id, run, stage == Stage.READY || done) } catch (e: Exception) { android.util.Log.w("msh", "memguard", e) }
         return if (Main.bgBlocked()) 4000L else if (seen || stage != Stage.READY) 1000L else if (sleeps) 4000L else 2000L
     }
     private fun now0() = System.currentTimeMillis()
