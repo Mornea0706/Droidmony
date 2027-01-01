@@ -2,7 +2,6 @@ package moe.n4tsu.ash
 
 import android.content.Context
 import android.os.SystemClock
-import android.system.Os
 import droidmony.Fleet
 import droidmony.Settings
 import java.io.File
@@ -11,17 +10,20 @@ import java.io.File
  * Keeps HarmonyOS idle background/preloaded bundles from starving Android into killing
  * launcher or this app, while never fighting AppMS:
  * - Cleans only through HarmonyOS' own `aa force-stop` (never SIGKILL, which AppMS treats as a crash).
- * - Protects desktop, keyboard, foreground apps, open missions, UI-extension hosts, isKeepAlive bundles,
- *   bundles with active connections (on gentle passes), and system services.
+ * - Protects desktop, keyboard, truly foreground apps (not recents-only task cards), UI-extension hosts,
+ *   isKeepAlive bundles, non-ready bundles, and bundles with active connections (on gentle passes only).
+ * - Pressure triggers on low MemAvailable OR high swap usage (before ColorOS lmkd's 90% swap limit).
  * - Aborts a trim pass entirely if `aa dump` output is missing or malformed.
- * - Also records read-only memory/GPU/dmabuf diagnostics to run/memdiag and logcat tag mshmem.
+ * - Keeps a tiny meminfo-only snapshot in run/memdiag without fd walks or periodic logcat spam.
  */
 class MemGuard {
     private var lastAt = 0L
     private var lastAvailMb = 4000L
+    private var lastSwapPct = 0L
     private val lock = Any()
     private var bootedAt = 0L
     private var lastTrimAt = 0L
+    private var lastPassEmpty = false
     private var bootTrimDone = false
     private var trimming = false
     private val lastBundleTrim = HashMap<String, Long>()
@@ -38,12 +40,13 @@ class MemGuard {
         if (conf == null || !conf.on(Settings.MEM_TRIM)) return
         var modePressure = false
         synchronized(lock) {
-            if (!booted) { bootedAt = 0L; bootTrimDone = false; return }
+            if (!booted) { bootedAt = 0L; bootTrimDone = false; lastPassEmpty = false; return }
             if (bootedAt == 0L) bootedAt = now
             if (trimming) return
             if (now - bootedAt < 25_000L) return
-            if (now - lastTrimAt < 20_000L) return
-            val pressure = lastAvailMb in 1..2300
+            val cooldown = if (lastPassEmpty) 60_000L else 20_000L
+            if (now - lastTrimAt < cooldown) return
+            val pressure = (lastAvailMb in 1..2300) || (lastSwapPct >= 72L)
             val baseline = !bootTrimDone && now - bootedAt >= 30_000L
             if (!pressure && !baseline) return
             if (baseline) bootTrimDone = true
@@ -59,67 +62,19 @@ class MemGuard {
         t.start()
     }
 
-    private data class DmStats(val count: Int, val mb: Long, val syn: Int)
-
-    private fun dmDetailed(pidPath: String): DmStats {
-        val fs = File("$pidPath/fd").list() ?: return DmStats(-1, -1, 0)
-        var n = 0; var bytes = 0L; var syn = 0
-        for (f in fs) {
-            val link = try { Os.readlink("$pidPath/fd/$f") } catch (e: Exception) { continue }
-            if (link.contains("dmabuf")) {
-                n++
-                try {
-                    File("$pidPath/fdinfo/$f").forEachLine { l ->
-                        if (l.startsWith("size:")) bytes += l.substring(5).trim().toLongOrNull() ?: 0L
-                    }
-                } catch (e: Exception) { }
-            } else if (link.contains("sync_file")) syn++
-        }
-        return DmStats(n, bytes / 1048576L, syn)
-    }
-
     private fun pass(run: File) {
-        val selfDm = dmDetailed("/proc/self")
-        val st = selfStatus()
-        var mshN = 0; var mshAnonMb = 0L; var mshSwapMb = 0L
-        var rsTxt = "rs=none"
-        for (name in (File("/proc").list() ?: emptyArray())) {
-            if (name.isEmpty() || !name[0].isDigit()) continue
-            val cmd = try { File("/proc/$name/cmdline").readText() } catch (e: Exception) { continue }
-            if (cmd.isEmpty() || Fleet.runtimeRoot(cmd).isNullOrEmpty()) continue
-            val w = cmd.split('\u0000')
-            val prog = w.getOrNull(2).orEmpty()
-            val s = readSmall("/proc/$name/status") ?: continue
-            mshN++
-            mshAnonMb += s[1]
-            mshSwapMb += s[3]
-            if (prog.endsWith("/render_service")) {
-                val dm = dmDetailed("/proc/$name")
-                rsTxt = "rs($name) rss=${s[0]}M a=${s[1]}M sw=${s[3]}M dm=${dm.count}/${dm.mb}M syn=${dm.syn}"
-            }
-        }
         val mi = Store.read(File("/proc/meminfo"))
         val avail = fieldMb(mi, "MemAvailable")
-        lastAvailMb = avail
-        val free = fieldMb(mi, "MemFree")
         val swapFree = fieldMb(mi, "SwapFree")
+        val swapTotal = fieldMb(mi, "SwapTotal")
+        val swapPct = if (swapTotal > 0L) ((swapTotal - swapFree) * 100L) / swapTotal else 0L
+        lastAvailMb = avail
+        lastSwapPct = swapPct
         val gpu = fieldMb(mi, "GPUTotalUsed")
         val ion = fieldMb(mi, "IonTotalUsed")
-        val oomk = readOomKill()
-        val line = "MAIN dm=${selfDm.count}(${selfDm.mb}M) syn=${selfDm.syn} rss=${st[0]}M a=${st[1]}M f=${st[2]}M sw=${st[3]}M | " +
-            "sys avail=${avail}M free=${free}M gpu=${gpu}M ion=${ion}M swapFree=${swapFree}M oomk=$oomk | " +
-            "msh n=$mshN aSum=${mshAnonMb}M swSum=${mshSwapMb}M | $rsTxt"
+        val line = "avail=${avail}M swapFree=${swapFree}M swapPct=${swapPct}% gpu=${gpu}M ion=${ion}M"
         try { Store.write(File(run, "memdiag"), line + "\n") } catch (e: Exception) { }
-        android.util.Log.i("mshmem", line)
     }
-
-    private fun readOomKill(): Long = try {
-        var v = -1L
-        File("/proc/vmstat").forEachLine { l ->
-            if (v < 0L && l.startsWith("oom_kill ")) v = l.substring(9).trim().toLongOrNull() ?: -1L
-        }
-        v
-    } catch (e: Exception) { -1L }
 
     private fun doTrim(c: Context, id: String, pressure: Boolean) {
         val r = Store.shell(c, id, "aa dump -a 2>/dev/null; echo __R_SEP__; aa dump -r 2>/dev/null", 18, 2 shl 20)
@@ -153,14 +108,6 @@ class MemGuard {
             val cm = connRe.find(seg)
             if (cm != null && (cm.groupValues[1].toIntOrNull() ?: 0) > 0) connected.add(b)
             if (seg.contains("state #FOREGROUND") || seg.contains("app state #FOREGROUND")) fg.add(b)
-        }
-        val ms = aPart.indexOf("current mission lists:{")
-        if (ms >= 0) {
-            val me0 = aPart.indexOf("ExtensionRecords:", ms)
-            val me = if (me0 > ms) me0 else (ms + 4000).coerceAtMost(aPart.length)
-            val msec = aPart.substring(ms, me)
-            bRe.findAll(msec).forEach { fg.add(it.groupValues[1]) }
-            Regex("uri \\[/([^/\\]]+)/").findAll(msec).forEach { fg.add(it.groupValues[1]) }
         }
 
         val nmRe = Regex("process name \\[([^\\]]+)\\]")
@@ -212,8 +159,9 @@ class MemGuard {
             candidates.add(Pair(b, fp))
         }
         val picked = candidates.sortedByDescending { it.second }.take(if (pressure) 10 else 8).map { it.first }
+        synchronized(lock) { lastPassEmpty = picked.isEmpty() }
         if (picked.isEmpty()) {
-            android.util.Log.i("mshmem", "bg-trim: no eligible bundles (avail=${lastAvailMb}M, candidates=${foot.size})")
+            android.util.Log.i("mshmem", "bg-trim: no eligible bundles (avail=${lastAvailMb}M swap=${lastSwapPct}%, candidates=${foot.size}, mode=${if (pressure) "P" else "B"})")
             return
         }
 
@@ -239,7 +187,6 @@ class MemGuard {
         b.contains("notification") ||
         b.contains("systemui")
 
-    private fun selfStatus(): LongArray = readSmall("/proc/self/status") ?: LongArray(4)
     private fun readSmall(path: String): LongArray? {
         var rss = 0L; var a = 0L; var f = 0L; var sw = 0L
         return try {
