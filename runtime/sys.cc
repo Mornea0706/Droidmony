@@ -114,8 +114,16 @@ static u64 mc_lastMs;
 static void mp_s(char* b,int&n,const char*s){ int i=0; while(s[i]) b[n++]=s[i++]; }
 static void mp_u(char* b,int&n,u64 v){ char t[24]; int k=0; do t[k++]=(char)('0'+v%10); while(v/=10); while(k) b[n++]=t[--k]; }
 static void mp_h(char* b,int&n,u64 v){ char t[20]; int k=0; do t[k++]="0123456789abcdef"[v&15]; while(v>>=4); b[n++]='0'; b[n++]='x'; while(k) b[n++]=t[--k]; }
-static bool is_mali_fd(u64 f){ return f<1024 && mali_fd_flags[f]; }
-static void mali_note_open(const char* g, i64 r){ if(r<0||r>=1024||!g)return; if(eq(g,"/dev/mali0")) mali_fd_flags[r]=1; else if(mali_fd_flags[r]) mali_fd_flags[r]=0; }
+static bool is_mali_fd(u64 f){
+  if(f>=1024)return false;
+  if(mali_fd_flags[f]==1)return true;
+  char path[48],l[128]; int n=0; const char*p="/proc/self/fd/"; while(p[n]){ path[n]=p[n]; n++; }
+  char*e=num(path+n,f); *e=0;
+  i64 r=sc(N_readlinkat,-100,(u64)path,(u64)l,120);
+  if(r>=5){ l[r]=0; if(!memcmp(l+r-5,"mali0",5)){ mali_fd_flags[f]=1; return true; } }
+  return false;
+}
+static void mali_note_open(const char* g, i64 r){ if(r<0||r>=1024||!g)return; if(eq(g,"/dev/mali0")) mali_fd_flags[r]=1; else mali_fd_flags[r]=0; }
 static void mali_flush_chk(){
   u64 now=0; struct { long s,ns; } ts; ts.s=0; ts.ns=0; if(!sc(N_clock,1,(u64)&ts)) now=(u64)ts.s*1000+(u64)ts.ns/1000000;
   static volatile u32 busy=0;
@@ -265,7 +273,7 @@ static i64 go(u64*x){ long nr=x[8]; if(i64 r;from_cwd(x,r))return r;
     memset((void*)x[3],0,sizeof(Quota)); return 0; }
   case 56:{ const char*g=(const char*)x[1]; if(ns&&ns->rl&&ids.e>=10000&&g&&g[0]=='/'&&!g[1]&&!(x[2]&010000000))return -13; /* an app may pass through its root directory but not list it; the UI framework tells by this whether its files are unpacked */
     if(g&&(pre(g,"/dev/")||pre(g,"/sys/fs/selinux/")||pre(g,"/proc/"))){ i64 r=dev_open(g,(int)x[2]); if(r!=-ENOENT){ mali_note_open(g,r); return r; } } Path p1; if(int e=tr(g,p1,(x[2]&3)!=0))return e; i64 r=sc(56,x[0],(u64)p1.p,x[2],x[3]); mali_note_open(g,r); return r; }
-  case 437:{ P(1); return sc(437,x[0],(u64)p1.p,x[2],x[3]); }
+  case 437:{ P(1); i64 r=sc(437,x[0],(u64)p1.p,x[2],x[3]); mali_note_open((const char*)x[1],r); return r; }
   case 78:{ const char*g=(const char*)x[1]; if(eq(g,"/proc/self/exe")){ extern const char*prog; u64 l=strlen(prog); if(l>x[3])l=x[3]; memcpy((void*)x[2],prog,l); return l; } P(1); if(lent(x[0],p1.p))return -EINVAL; i64 r=sc(78,x[0],(u64)p1.p,x[2],x[3]); return r>0?back((char*)x[2],r):r; }
   case 79:{ P(1); i64 r=sc(79,x[0],(u64)p1.p,x[2],x[3]); if(!r&&x[3]&0x100&&(((St*)x[2])->mode&0170000)==0120000&&lent(x[0],p1.p))r=sc(79,x[0],(u64)p1.p,x[2],x[3]&~0x100ul); return own(r,x[2],Of(x[0],p1.p)); } case 80:{ i64 r=own(sc(80,x[0],x[1]),x[1],Of(x[0],0)); St*s=(St*)x[1]; if(!r&&s&&((!s->nlink&&(s->mode&0170000)==0100000)||!(s->mode&0170000))){ char l[48]="/proc/self/fd/",t[24]; char*w=l+14; int k=0; u64 v=x[0]; do t[k++]='0'+v%10; while(v/=10); while(k)*w++=t[--k]; *w=0; char g[32]; i64 n=sc(78,-100,(u64)l,(u64)g,31); g[n>0?n:0]=0; if((s->mode&0170000)==0100000&&pre(g,"/memfd:ashmem")){ s->mode=020666; s->rdev=10<<8|58; } else if(!(s->mode&0170000)&&eq(g,"anon_inode:sync_file")){ s->mode|=0020000; } } return r; } // libutils wants /dev/ashmem as a device; Flutter OHOS checks S_ISCHR on anon_inode:sync_file
   case 72: case 73: case 22: case 133: case 137:{ const u64 keep=(1ul<<30)|(pac_trap?(1ul<<3):0ul); int i=nr==133?0:nr==137?0:nr==72?5:nr==73?3:4; if(nr==72){ u64*q=(u64*)x[5]; if(!q||!q[0])return sc(72,x[0],x[1],x[2],x[3],x[4],x[5]); u64 m=*(u64*)q[0]&~keep; u64 n[2]={(u64)&m,q[1]}; return sc(72,x[0],x[1],x[2],x[3],x[4],(u64)n); } if(!x[i])return sc(nr,x[0],x[1],x[2],x[3],x[4],x[5]); u64 m=*(u64*)x[i]&~(nr==137?0ul:keep); u64 y[6]={x[0],x[1],x[2],x[3],x[4],x[5]}; y[i]=(u64)&m; return sc(nr,y[0],y[1],y[2],y[3],y[4],y[5]); }
