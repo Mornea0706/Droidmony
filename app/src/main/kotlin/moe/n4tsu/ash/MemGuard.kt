@@ -18,6 +18,12 @@ import java.io.File
  * - Small batches (2 bundles, 1 s apart) re-read `/proc/meminfo` between batches and stop on per-dimension
  *   hysteresis recovery; sliding-window attempt cap (<=6 per 10 s) and frequent-kill quarantine (>=3 in 10 min
  *   -> 20 min) prevent kill-relaunch grinders; empty/ineffective passes back off cooldown (emergencies bypass it).
+ * - Mission-card fallback (only when pressure is critical) is ordered by last-observed foreground time
+ *   (`lastFgSeen` learned from `fg` in existing `aa dump` passes — `aa dump -l` `start time` is ability creation
+ *   time, not last-use time), with a 120 s recently-foreground shield; 30 s new-process bundles shield all tiers.
+ * - Continuous-open bursts (`young.size` >= 5 / 10 / 15 bundles with a process started <30 s ago) prioritize
+ *   non-card bundles and hold mission cards to a stricter emergency line. Ineffective passes back off up to
+ *   3 min and pause card fallback; emergencies always bypass backoff.
  * - Aborts a trim pass entirely if `aa dump` output is missing or malformed.
  * - Keeps a tiny meminfo-only snapshot in run/memdiag without fd walks or periodic logcat spam.
  */
@@ -36,6 +42,7 @@ class MemGuard {
     private val quarantineUntil = HashMap<String, Long>()
     private val killHist = HashMap<String, ArrayList<Long>>()
     private val killWindow = ArrayList<Long>()
+    private val lastFgSeen = HashMap<String, Long>()
 
     fun tick(c: Context, id: String, run: File, booted: Boolean) {
         val now = SystemClock.elapsedRealtime()
@@ -47,6 +54,7 @@ class MemGuard {
         if (conf == null || !conf.on(Settings.MEM_TRIM)) return
         var trigAvail = false
         var trigSwap = false
+        var pauseCards = false
         synchronized(lock) {
             if (!booted) { bootedAt = 0L; nextCooldownMs = 25_000L; emptyStreak = 0; noGainStreak = 0; return }
             if (bootedAt == 0L) bootedAt = now
@@ -67,9 +75,10 @@ class MemGuard {
             lastTrimAt = now
             trimming = true
             trigSwap = swapAlone || swapJoint
+            pauseCards = noGainStreak >= 1
         }
         val t = Thread({
-            try { doTrim(c, id, trigAvail, trigSwap) } catch (e: Exception) { android.util.Log.w("mshmem", "trim", e) }
+            try { doTrim(c, id, trigAvail, trigSwap, pauseCards) } catch (e: Exception) { android.util.Log.w("mshmem", "trim", e) }
             finally { synchronized(lock) { trimming = false } }
         }, "msh-mem-trim")
         t.isDaemon = true
@@ -90,7 +99,7 @@ class MemGuard {
         try { Store.write(File(run, "memdiag"), line + "\n") } catch (e: Exception) { }
     }
 
-    private fun doTrim(c: Context, id: String, trigAvail: Boolean, trigSwap: Boolean) {
+    private fun doTrim(c: Context, id: String, trigAvail: Boolean, trigSwap: Boolean, pauseCards: Boolean) {
         val r = Store.shell(c, id, "aa dump -a 2>/dev/null; echo __R_SEP__; aa dump -r 2>/dev/null; echo __M_SEP__; aa dump -l 2>/dev/null", 18, 2 shl 20)
         val txt = r.text
         if (r.code != 0 || !txt.contains("__R_SEP__") || !txt.contains("__M_SEP__")) {
@@ -231,6 +240,10 @@ class MemGuard {
             if (st > 0L) (st - sf) * 100L / st else 0L
         }
 
+        val nowFg = SystemClock.elapsedRealtime()
+        for (b in fg) lastFgSeen[b] = nowFg
+        lastFgSeen.entries.removeAll { nowFg - it.value > 1_800_000L }
+
         val nonMissionOrder = ArrayList<String>()
         val mTmp = ArrayList<Pair<String, Long>>()
         for (b in foot.keys) {
@@ -238,16 +251,27 @@ class MemGuard {
             if (b in missions) mTmp.add(Pair(b, missionStart[b] ?: 0L)) else nonMissionOrder.add(b)
         }
         val nonMissionSorted = nonMissionOrder.sortedByDescending { 2L * (swapMb[it] ?: 0L) + (anonMb[it] ?: 0L) }
-        val missionSorted = mTmp.sortedBy { it.second }.map { it.first }
+        val missionSorted = mTmp.sortedWith(compareBy<Pair<String, Long>>({ lastFgSeen[it.first] ?: 0L }, { it.second })).map { it.first }
+        val burstCount = young.size
+        val burstTier = when {
+            burstCount >= 15 -> 3
+            burstCount >= 10 -> 2
+            burstCount >= 5 -> 1
+            else -> 0
+        }
 
-        fun eligible(b: String, critNow: Boolean, nowMs: Long): Boolean {
+        fun eligible(b: String, critNow: Boolean, ultraCrit: Boolean, missionAllowed: Boolean, nowMs: Long): Boolean {
             if (b in fg || b in keepAlive || b in nonReady || b in young || b in lockedMissions) return false
             if (b in connected && !critNow) return false
-            if (b in missions && !critNow) return false
+            if (b in missions) {
+                if (!missionAllowed) return false
+                val lf = lastFgSeen[b] ?: 0L
+                if (!ultraCrit && lf > 0L && nowMs - lf < 120_000L) return false
+            }
             val q = quarantineUntil[b]
             if (q != null && nowMs < q) return false
             val lt = lastBundleTrim[b]
-            val cool = if (critNow) 60_000L else 120_000L
+            val cool = if (ultraCrit) 30_000L else if (critNow) 60_000L else 120_000L
             if (lt != null && nowMs - lt < cool) return false
             return true
         }
@@ -278,6 +302,14 @@ class MemGuard {
                 break
             }
             val critNow = (liveAvail in 1..1350) || (liveSwap >= 88L && liveAvail in 1..2400L)
+            val ultraCrit = (liveAvail in 1..1000) || (liveSwap >= 90L && liveAvail in 1..1800L)
+            val burstCrit = (liveAvail in 1..1200) || (liveSwap >= 89L && liveAvail in 1..2100L)
+            val missionAllowed = when {
+                ultraCrit -> true
+                pauseCards -> false
+                burstTier > 0 -> burstCrit
+                else -> critNow
+            }
             if (critNow) sawCrit = true
             val tLoop = SystemClock.elapsedRealtime()
             val rateLimited = synchronized(lock) {
@@ -288,10 +320,10 @@ class MemGuard {
             val nowMs = SystemClock.elapsedRealtime()
             val batchCap = synchronized(lock) { minOf(2, 6 - killWindow.size) }
             val batch = ArrayList<String>()
-            val pool = if (critNow) nonMissionSorted + missionSorted else nonMissionSorted
+            val pool = if (missionAllowed) nonMissionSorted + missionSorted else nonMissionSorted
             for (b in pool) {
                 if (used.contains(b)) continue
-                if (!eligible(b, critNow, nowMs)) continue
+                if (!eligible(b, critNow, ultraCrit, missionAllowed, nowMs)) continue
                 batch.add(b)
                 if (batch.size >= batchCap) break
             }
@@ -352,7 +384,7 @@ class MemGuard {
                 okN >= 2 && endAvail <= startAvail && endSwap >= startSwapPct -> {
                     noGainStreak++
                     emptyStreak = 0
-                    nextCooldownMs = if (noGainStreak >= 2) 120_000L else 35_000L
+                    nextCooldownMs = if (noGainStreak >= 2) 180_000L else 35_000L
                 }
                 else -> {
                     emptyStreak = 0
@@ -361,7 +393,7 @@ class MemGuard {
                 }
             }
         }
-        android.util.Log.i("mshmem", "bg-trim mode=P why=$reason avail=${startAvail}M->${endAvail}M swap=${startSwapPct}%->${endSwap}% tried=$triedN ok=$okN missionTried=$missionTried estOKMB=$okMB freqQ=$freqQ")
+        android.util.Log.i("mshmem", "bg-trim mode=P why=$reason avail=${startAvail}M->${endAvail}M swap=${startSwapPct}%->${endSwap}% tried=$triedN ok=$okN missionTried=$missionTried estOKMB=$okMB freqQ=$freqQ burst=$burstTier")
     }
 
     private fun processAgeSec(pid: Int, upSec: Double, hz: Long): Double? {
