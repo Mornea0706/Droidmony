@@ -70,7 +70,7 @@ class Settings(text: String = "") {
         const val BG_RUN = "background.run"
         /** Whether Droidmony keeps playing sound (and recording) while in the background. */
         const val BG_AUDIO = "background.audio"
-        /** Lower kill priority of display processes and periodically stop unused ad/SMS bundles through HarmonyOS. */
+        /** Reap idle HarmonyOS bundles through aa force-stop before Android memory pressure kills launcher or this app. */
         const val MEM_TRIM = "mem.trim"
 
         val DEFAULTS = mapOf(

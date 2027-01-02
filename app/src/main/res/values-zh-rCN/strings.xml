@@ -737,5 +737,5 @@
     <string name="sync_hotspot">同步个人热点（Shizuku）</string>
     <string name="sync_hotspot_note">允许此容器开关 Android 的真实热点，并在可用时查看已连接设备的名称、IP 地址和 MAC 地址。热点配置沿用 Android 设置。关闭热点将断开已连接的设备。</string>
     <string name="memory_protection">后台内存保护</string>
-    <string name="memory_protection_note">优先保护显示与触控关键进程，并定期通过鸿蒙系统接口结束后台广告、短信、小区广播等本机用不到的驻留应用以减轻内存压力。</string>
+    <string name="memory_protection_note">在可用内存偏低或交换区逼近上限时，通过鸿蒙 aa force-stop 分批回收闲置的非卡片进程。保护前台、锁定卡片、持久进程与新启动进程，清理无效时自动延长冷却。</string>
 </resources>

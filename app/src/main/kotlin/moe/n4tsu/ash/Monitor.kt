@@ -77,7 +77,7 @@ class Monitor(private val c: Context, private val id: String, private val frames
         if (!over && t != said) { said = t; try { Store.write(File(run, "state"), t) } catch (e: IOException) { } }
         if (fresh && stage == Stage.READY && Store.conf(c, id)[Settings.APPS].isNotEmpty()) Work.begin(c, id)
         if (overlay) show(s)
-        try { memGuard.tick(c, id, run, stage == Stage.READY || done) } catch (e: Exception) { android.util.Log.w("msh", "memguard", e) }
+        try { memGuard.tick(c, id, run, (stage == Stage.READY || done) && stage != Stage.STOPPING) } catch (e: Exception) { android.util.Log.w("msh", "memguard", e) }
         return if (Main.bgBlocked()) 4000L else if (seen || stage != Stage.READY) 1000L else if (sleeps) 4000L else 2000L
     }
     private fun now0() = System.currentTimeMillis()
