@@ -426,15 +426,22 @@ class Tests {
         val realHole = Cutout(577, 32, 66, 66)
         assertEquals(realHole, Panel.cutout("auto", 1220, topRect, realHole))
 
-        // auto: rejects multi-cutout pathBounds spanning outside boundingTop, keeps boundingTop
+        // auto: rejects multi-cutout pathBounds spanning outside boundingTop, takes boundingTop
         val multiSpan = Cutout(577, 32, 66, 2600)
-        assertEquals(topRect, Panel.cutout("auto", 1220, topRect, multiSpan))
+        val asHole = Cutout(577, 32, 66, 66)
+        assertEquals(asHole, Panel.cutout("auto", 1220, topRect, multiSpan))
 
         // auto: never fabricates a cutout when phone has none, a corner cutout, or a top-edge notch
         assertNull(Panel.cutout("auto", 1220, null, null))
         val corner = Cutout(24, 24, 60, 60)
         assertEquals(corner, Panel.cutout("auto", 1080, Cutout(0, 0, 96, 96), corner))
-        assertEquals(topRect, Panel.cutout("auto", 1220, topRect, null))
+        assertEquals(asHole, Panel.cutout("auto", 1220, topRect, null))
+        // a strip as high as the status bar: the hole is where the status bar's contents are
+        val strip = Cutout(678, 0, 84, 168)
+        assertEquals(Cutout(678, 51, 84, 84), Panel.cutout("auto", 1440, strip, strip, 93)); assertEquals(Cutout(678, 51, 84, 84), Panel.cutout("center", 1440, strip, strip, 93))
+        assertEquals(Cutout(678, 84, 84, 84), Panel.cutout("auto", 1440, strip, strip, 900)); assertEquals(Cutout(678, 1, 84, 84), Panel.cutout("auto", 1440, strip, strip, 5))
+        assertEquals(Cutout(508, 30, 64, 64), Panel.cutout("auto", 1080, Cutout(508, 0, 64, 111), Cutout(508, 0, 64, 111), 62))
+        assertEquals(realHole, Panel.cutout("auto", 1220, topRect, realHole, 40)); val notch = Cutout(460, 0, 300, 98); assertEquals(notch, Panel.cutout("auto", 1220, notch, null, 40))
 
         // center: preserves an already centered floating hole, or recovers top = bottom - width for single punch-hole ROMs without getCutoutPath()
         val realWideHole = Cutout(560, 28, 100, 64)
@@ -470,6 +477,10 @@ class Tests {
             Panel.applyCutout(xmlSelfClosing, null)
         )
     }
+
+    @Test fun corners() { val r = "const.product.real_device_radius"; assertEquals("36.8", Panel.corner(147, 640)); assertEquals("", Panel.corner(0, 640))
+        assertEquals("$r=36.8\n", Identity.first("$r=44.4\n", Settings(), corner = "36.8")); assertEquals("$r=20\n", Identity.first("$r=44.4\n", Settings(), listOf(r to "20"), corner = "36.8"))
+        for (x in listOf("$r=26.25,23.1\n", "")) assertEquals("", Identity.first(x, Settings(), corner = "36.8")); assertEquals("", Identity.first("$r=44.4\n", Settings())) }
 
     @Test fun runtimeOwners() {
         val rt = "/data/app/~~abc/moe.n4tsu.ash-def/lib/arm64/libmsh.so"

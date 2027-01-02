@@ -417,6 +417,10 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     if ((before == 0) != (down == 0)) ev(o, t, 1, 0x14a, down == 0 ? 0 : 1); send(o, t); return true; }
   static int track; static void ev(java.nio.ByteBuffer o, long t, int type, int code, int v) { o.putLong(t / 1000000000).putLong(t % 1000000000 / 1000).putShort((short) type).putShort((short) code).putInt(v); }
   public void onBackPressed() { key(158); }  // older Androids; the newer ones ask the callback set in onCreate
+  /** The middle of what stands in Android's status bar: Samsung and Xiaomi have margins in there, so that it is at the height of the camera hole. Without them only if the status bar ends where the cutout does. */
+  Integer statusLine(int bottom) { try { android.content.res.Resources r = createPackageContext("com.android.systemui", 0).getResources(); int h = size(r, "android", "status_bar_height"), a = size(r, "android", "status_bar_camera_top_margin"), b = size(r, "android", "status_bar_camera_bottom_margin");
+      if (a + b == 0) { a = size(r, "com.android.systemui", "status_bar_padding_top"); b = size(r, "com.android.systemui", "status_bar_padding_bottom"); } return h > a + b && (a + b > 0 || bottom >= h) ? (a + h - b) / 2 : null; } catch (Exception e) { return null; } }
+  static int size(android.content.res.Resources r, String of, String name) { int id = r.getIdentifier(name, "dimen", of); return id == 0 ? 0 : r.getDimensionPixelSize(id); }
   /** HarmonyOS' own description of the screen belongs to the phone the ROM was made for: size of things (a phone is 360 units wide) and the place of the camera hole come from this one. */
   /** RCD sizes each layer's dstRect to its PNG's width and left-aligns it: mask PNGs must be as wide as this panel, drawn with this panel's corner circles. */
   void rcdRog() { try {
@@ -442,7 +446,10 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     java.util.regex.Matcher m = java.util.regex.Pattern.compile("<ROG\\b[^>]*>.*?</ROG>", java.util.regex.Pattern.DOTALL).matcher(x);
     StringBuilder kept = new StringBuilder(); int last = 0;
     while (m.find()) { String g = m.group(), head = g.substring(0, g.indexOf('>') + 1); if (head.contains(tagW) && head.contains(tagH)) { if (existing == null) existing = g; kept.append(x, last, m.start()); last = m.end(); } }
-    kept.append(x, last, x.length()); String rest = kept.toString(); int endLcd = rest.indexOf("</LCDModel>"); if (endLcd < 0) return;
+    kept.append(x, last, x.length()); String rest = kept.toString();
+    java.util.regex.Matcher lm = java.util.regex.Pattern.compile("<LCDModel\\b[^>]*>").matcher(rest); int endLcd = -1;
+    while (lm.find()) if (java.util.regex.Pattern.compile("Name\\s*=\\s*[\"']default[\"']").matcher(lm.group()).find()) { endLcd = rest.indexOf("</LCDModel>", lm.end()); break; }
+    if (endLcd < 0) return;
     String block = existing != null ? existing : src, head = block.substring(0, block.indexOf('>') + 1);
     head = head.replaceFirst("Width=\"\\d+\"", "Width=\"" + rw + "\"").replaceFirst("Height=\"\\d+\"", "Height=\"" + rh + "\"");
     block = head + block.substring(block.indexOf('>') + 1);
@@ -504,11 +511,11 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
         android.graphics.Rect t = rot == 1 ? c.getBoundingRectLeft() : rot == 2 ? c.getBoundingRectBottom() : rot == 3 ? c.getBoundingRectRight() : c.getBoundingRectTop();
         if (!t.isEmpty()) top = Panel.Companion.unrotateCutout(new droidmony.Cutout(t.left, t.top, t.width(), t.height()), w, h, rot);
         android.graphics.Path p = c.getCutoutPath();
-        if (p != null) { android.graphics.RectF rf = new android.graphics.RectF(); p.computeBounds(rf, true);
-          int l = Math.round(rf.left), tp = Math.round(rf.top), pw = Math.round(rf.right) - l, ph = Math.round(rf.bottom) - tp;
-          if (pw > 0 && ph > 0) path = Panel.Companion.unrotateCutout(new droidmony.Cutout(l, tp, pw, ph), w, h, rot); }
+        if (p != null) { android.graphics.Region in = new android.graphics.Region(); in.setPath(p, new android.graphics.Region(t)); android.graphics.Rect r = in.getBounds();
+          if (!r.isEmpty()) path = Panel.Companion.unrotateCutout(new droidmony.Cutout(r.left, r.top, r.width(), r.height()), w, h, rot); }
       }
-      cutout = Panel.Companion.cutout(conf.get(droidmony.Settings.CUTOUT), w, top, path);
+      cutout = Panel.Companion.cutout(conf.get(droidmony.Settings.CUTOUT), w, top, path, top == null ? null : statusLine(top.getBottom()));
+      android.util.Log.i("msh", "camera hole: Android names " + top + ", its outline " + path + ", HarmonyOS gets " + cutout);
     }
     android.util.DisplayMetrics dm = getResources().getDisplayMetrics(); int ppi = Panel.Companion.physicalPpi(dm.xdpi, dm.ydpi, dm.densityDpi);
     String s = new String(java.nio.file.Files.readAllBytes(o.toPath())); s = s.replaceFirst("<dpi>\\d+</dpi>", "<dpi>" + (pc ? Panel.Companion.pcDpi(Math.min(width, height), ppi, conf.get("pc.size")) : Math.max(80, Math.min(640, Math.round(w * 160f / 360)))) + "</dpi>");
@@ -544,8 +551,11 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
   void identity() throws IOException { File f = new File(root, "sys_prod/etc/param/hw_defaults.para"), o = new File(base, "hw_defaults.para"); if (f.exists()) { String own = Store.read(o); if (own.isEmpty()) java.nio.file.Files.copy(f.toPath(), o.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); else if (!own.equals(Store.read(f))) put(f, own); }
     // the build number has a part for each package that belongs to a phone; those for the country and the preinstalled apps are not in the firmware's file, and HarmonyOS writes an error in their place if it is told they are there
     f = new File(root, "sys_prod/etc/xml/compose_package_content.xml"); String x = Store.read(f); if (x.contains(">yes<") && !new File(root, "preload/etc/param/meta.para").exists()) put(f, x.replace(">yes<", ">no<"));
-    f = new File(root, ".fake/proc/dsmm/dsl"); f.getParentFile().mkdirs(); put(f, droidmony.Identity.INSTANCE.first(Store.firmware(base, conf), conf, droidmony.Params.INSTANCE.parse(Store.read(Store.parameters(this, id))), fold));
+    f = new File(root, ".fake/proc/dsmm/dsl"); f.getParentFile().mkdirs(); put(f, droidmony.Identity.INSTANCE.first(Store.firmware(base, conf), conf, droidmony.Params.INSTANCE.parse(Store.read(Store.parameters(this, id))), fold, pc ? "" : corner()));
     f = new File(root, ".fake/proc/cmdline"); if (f.exists()) put(f, droidmony.Identity.INSTANCE.cmdline(Store.read(f), conf, zoneName(), Store.variant(root, conf), new File(root, "cust/hw/cn").isDirectory() ? "hw/cn" : "")); zone(); }
+  /** How round the screen's corners are, in the same vp units as this phone's <dpi> in screen(). */
+  String corner() { android.view.WindowMetrics m = getWindowManager().getMaximumWindowMetrics(); int r = 0; for (int i = 0; i < 4; i++) { RoundedCorner c = m.getWindowInsets().getRoundedCorner(i); if (c == null && getDisplay() != null) c = getDisplay().getRoundedCorner(i); if (c != null) r = Math.max(r, c.getRadius()); }
+    int b = Math.min(m.getBounds().width(), m.getBounds().height()); int dpi = Math.max(80, Math.min(640, Math.round(b * 160f / 360))); return Panel.Companion.corner(r, dpi); }
   String name() { String n = conf.get(droidmony.Settings.NAME); return n.isEmpty() ? "HarmonyOS" : n; }
   String zoneName() { String z = conf.get("zone"); return z.isEmpty() ? java.util.TimeZone.getDefault().getID() : z; }
   /** Android's time zone (or the one the user has chosen for this device), for drivers/helpers/zone.c, which tells HarmonyOS while it runs (the clock itself is Android's anyway). */
