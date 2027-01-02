@@ -43,6 +43,9 @@ class MemGuard {
     private val killHist = HashMap<String, ArrayList<Long>>()
     private val killWindow = ArrayList<Long>()
     private val lastFgSeen = HashMap<String, Long>()
+    private val lastKillAt = HashMap<String, Long>()
+    private val pidsAtKill = HashMap<String, Set<Int>>()
+    private val abilityFirstSeen = HashMap<Long, Long>()
 
     fun tick(c: Context, id: String, run: File, booted: Boolean) {
         val now = SystemClock.elapsedRealtime()
@@ -215,6 +218,7 @@ class MemGuard {
         val anonMb = HashMap<String, Long>()
         val swapMb = HashMap<String, Long>()
         val young = HashSet<String>()
+        val pidsByB = HashMap<String, HashSet<Int>>()
         for (name in (File("/proc").list() ?: emptyArray())) {
             if (name.isEmpty() || !name[0].isDigit()) continue
             val pid = name.toIntOrNull() ?: continue
@@ -225,11 +229,12 @@ class MemGuard {
             val base = mapBundle(w.getOrNull(3).orEmpty(), knownBundles) ?: continue
             if (!SAFE_BUNDLE.matches(base)) continue
             val s = readSmall("/proc/$pid/status") ?: continue
+            pidsByB.getOrPut(base) { HashSet() }.add(pid)
+            if (upSec > 0.0 && processAgeSec(pid, upSec, hz)?.let { it < 30.0 } == true) young.add(base)
             if (pid in uiextPids || pid in fgPids) fg.add(base) else {
                 foot[base] = (foot[base] ?: 0L) + s[1] + s[3]
                 anonMb[base] = (anonMb[base] ?: 0L) + s[1]
                 swapMb[base] = (swapMb[base] ?: 0L) + s[3]
-                if (upSec > 0.0 && processAgeSec(pid, upSec, hz)?.let { it < 30.0 } == true) young.add(base)
             }
         }
 
@@ -244,6 +249,32 @@ class MemGuard {
         for (b in fg) lastFgSeen[b] = nowFg
         lastFgSeen.entries.removeAll { nowFg - it.value > 1_800_000L }
 
+        var respawnQ = 0
+        val killIt = lastKillAt.entries.iterator()
+        while (killIt.hasNext()) {
+            val e = killIt.next()
+            val b = e.key
+            if (nowFg - e.value > 600_000L) { killIt.remove(); pidsAtKill.remove(b); continue }
+            val oldPids = pidsAtKill[b] ?: emptySet()
+            val nowPids = pidsByB[b]
+            if (nowPids != null && nowPids.any { it !in oldPids }) {
+                killIt.remove()
+                pidsAtKill.remove(b)
+                val until = nowFg + 1_200_000L
+                if (until > (quarantineUntil[b] ?: 0L)) quarantineUntil[b] = until
+                respawnQ++
+                android.util.Log.i("mshmem", "respawn-quarantine b=$b")
+            }
+        }
+
+        val abRe = Regex("AbilityRecord ID #(\\d+)")
+        for (m in abRe.findAll(aPart + lPart)) {
+            val idv = m.groupValues[1].toLongOrNull() ?: continue
+            if (!abilityFirstSeen.containsKey(idv)) abilityFirstSeen[idv] = nowFg
+        }
+        abilityFirstSeen.entries.removeAll { nowFg - it.value > 60_000L }
+        val recentAb = abilityFirstSeen.count { nowFg - it.value <= 30_000L }
+
         val nonMissionOrder = ArrayList<String>()
         val mTmp = ArrayList<Pair<String, Long>>()
         for (b in foot.keys) {
@@ -252,7 +283,8 @@ class MemGuard {
         }
         val nonMissionSorted = nonMissionOrder.sortedByDescending { 2L * (swapMb[it] ?: 0L) + (anonMb[it] ?: 0L) }
         val missionSorted = mTmp.sortedWith(compareBy<Pair<String, Long>>({ lastFgSeen[it.first] ?: 0L }, { it.second })).map { it.first }
-        val burstCount = young.size
+        val burstCount = maxOf(young.size, recentAb)
+        val burstLaunches = burstCount
         val burstTier = when {
             burstCount >= 15 -> 3
             burstCount >= 10 -> 2
@@ -301,9 +333,9 @@ class MemGuard {
                 reason = "recovered"
                 break
             }
-            val critNow = (liveAvail in 1..1350) || (liveSwap >= 88L && liveAvail in 1..2400L)
-            val ultraCrit = (liveAvail in 1..1000) || (liveSwap >= 90L && liveAvail in 1..1800L)
-            val burstCrit = (liveAvail in 1..1200) || (liveSwap >= 89L && liveAvail in 1..2100L)
+            val critNow = (liveAvail in 1..1500) || (liveSwap >= 95L && liveAvail in 1..2000L)
+            val ultraCrit = (liveAvail in 1..1000) || (liveSwap >= 97L && liveAvail in 1..1800L)
+            val burstCrit = (liveAvail in 1..1200) || (liveSwap >= 97L && liveAvail in 1..1700L)
             val missionAllowed = when {
                 ultraCrit -> true
                 pauseCards -> false
@@ -329,6 +361,7 @@ class MemGuard {
             }
             if (batch.isEmpty()) { reason = if (triedN == 0) "no-eligible" else "candidates-exhausted"; break }
             for (b in batch) { used.add(b); triedN++ }
+            for (b in batch) pidsAtKill[b] = pidsByB[b]?.toSet() ?: emptySet()
             val mbCnt = batch.size
             val sh = StringBuilder()
             batch.forEachIndexed { i, b -> sh.append("echo __MG_S").append(i).append("__\naa force-stop ").append(b).append(" 2>&1\n") }
@@ -356,6 +389,7 @@ class MemGuard {
                 if (txtB.contains("force stop process successfully") && !txtB.contains("failed") && !txtB.contains("Error Code")) {
                     okN++
                     okMB += (foot[b] ?: 0L)
+                    lastKillAt[b] = tNow
                     val hist = killHist.getOrPut(b) { ArrayList() }
                     hist.removeAll { tNow - it >= 600_000L }
                     hist.add(tNow)
@@ -393,7 +427,7 @@ class MemGuard {
                 }
             }
         }
-        android.util.Log.i("mshmem", "bg-trim mode=P why=$reason avail=${startAvail}M->${endAvail}M swap=${startSwapPct}%->${endSwap}% tried=$triedN ok=$okN missionTried=$missionTried estOKMB=$okMB freqQ=$freqQ burst=$burstTier")
+        android.util.Log.i("mshmem", "bg-trim mode=P why=$reason avail=${startAvail}M->${endAvail}M swap=${startSwapPct}%->${endSwap}% tried=$triedN ok=$okN missionTried=$missionTried estOKMB=$okMB freqQ=$freqQ burst=$burstTier bL=$burstLaunches rq=$respawnQ")
     }
 
     private fun processAgeSec(pid: Int, upSec: Double, hz: Long): Double? {
