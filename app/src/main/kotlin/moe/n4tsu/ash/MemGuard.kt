@@ -37,6 +37,7 @@ class MemGuard {
     private var nextCooldownMs = 25_000L
     private var emptyStreak = 0
     private var noGainStreak = 0
+    private var lastPassOk = false
     private var trimming = false
     private val lastBundleTrim = HashMap<String, Long>()
     private val quarantineUntil = HashMap<String, Long>()
@@ -59,7 +60,7 @@ class MemGuard {
         var trigSwap = false
         var pauseCards = false
         synchronized(lock) {
-            if (!booted) { bootedAt = 0L; nextCooldownMs = 25_000L; emptyStreak = 0; noGainStreak = 0; return }
+            if (!booted) { bootedAt = 0L; nextCooldownMs = 25_000L; emptyStreak = 0; noGainStreak = 0; lastPassOk = false; return }
             if (bootedAt == 0L) bootedAt = now
             if (trimming) return
             if (now - bootedAt < 25_000L) return
@@ -70,10 +71,14 @@ class MemGuard {
                 if (nextCooldownMs != 25_000L || emptyStreak != 0 || noGainStreak != 0) {
                     nextCooldownMs = 25_000L; emptyStreak = 0; noGainStreak = 0
                 }
+                lastPassOk = false
                 return
             }
-            val emergency = (lastAvailMb in 1..1350) || (lastSwapPct >= 86L)
-            val cd = if (emergency) minOf(nextCooldownMs, 15_000L) else nextCooldownMs
+            val cd = when {
+                lastAvailMb in 1..1350 -> minOf(nextCooldownMs, 15_000L)
+                lastSwapPct >= 86L && lastPassOk -> minOf(nextCooldownMs, 15_000L)
+                else -> nextCooldownMs
+            }
             if (now - lastTrimAt < cd) return
             lastTrimAt = now
             trimming = true
@@ -107,7 +112,7 @@ class MemGuard {
         val txt = r.text
         if (r.code != 0 || !txt.contains("__R_SEP__") || !txt.contains("__M_SEP__")) {
             android.util.Log.i("mshmem", "bg-trim skip: shell failed code=${r.code}")
-            synchronized(lock) { lastTrimAt = SystemClock.elapsedRealtime(); nextCooldownMs = 30_000L }
+            synchronized(lock) { lastTrimAt = SystemClock.elapsedRealtime(); nextCooldownMs = 30_000L; lastPassOk = false }
             return
         }
         val parts = txt.split("__R_SEP__", limit = 2)
@@ -117,6 +122,7 @@ class MemGuard {
         val lPart = parts2.getOrElse(1) { "" }
         if (!aPart.contains("current mission lists") || !aPart.contains("AbilityRecord ID #") || !rPart.contains("AppRunningRecord")) {
             android.util.Log.i("mshmem", "bg-trim skip: incomplete aa dump")
+            synchronized(lock) { lastPassOk = false }
             return
         }
 
@@ -151,6 +157,7 @@ class MemGuard {
         val missionStart = HashMap<String, Long>()
         if (lPart.isBlank() || (!lPart.contains("mission lists") && lPart.contains("error"))) {
             android.util.Log.i("mshmem", "bg-trim skip: mission list unavailable")
+            synchronized(lock) { lastPassOk = false }
             return
         }
         var curLocked = false
@@ -333,9 +340,9 @@ class MemGuard {
                 reason = "recovered"
                 break
             }
-            val critNow = (liveAvail in 1..1500) || (liveSwap >= 95L && liveAvail in 1..2000L)
-            val ultraCrit = (liveAvail in 1..1000) || (liveSwap >= 97L && liveAvail in 1..1800L)
-            val burstCrit = (liveAvail in 1..1200) || (liveSwap >= 97L && liveAvail in 1..1700L)
+            val critNow = (liveAvail in 1..1350) || (liveSwap >= 97L && liveAvail in 1..1500L)
+            val ultraCrit = (liveAvail in 1..1000) || (liveSwap >= 98L && liveAvail in 1..1300L)
+            val burstCrit = (liveAvail in 1..1200) || (liveSwap >= 97L && liveAvail in 1..1350L)
             val missionAllowed = when {
                 ultraCrit -> true
                 pauseCards -> false
@@ -426,6 +433,7 @@ class MemGuard {
                     nextCooldownMs = 25_000L
                 }
             }
+            lastPassOk = okN > 0
         }
         android.util.Log.i("mshmem", "bg-trim mode=P why=$reason avail=${startAvail}M->${endAvail}M swap=${startSwapPct}%->${endSwap}% tried=$triedN ok=$okN missionTried=$missionTried estOKMB=$okMB freqQ=$freqQ burst=$burstTier bL=$burstLaunches rq=$respawnQ")
     }
