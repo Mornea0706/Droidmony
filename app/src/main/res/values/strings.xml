@@ -30,6 +30,7 @@
     <!-- %1$s: free space, like 20 GB; %2$s: space that is needed -->
     <string name="needs">%1$s · needs %2$s</string>
     <string name="only_adreno_and_mali_are_supported">HarmonyOS can only draw its screen on Adreno (Snapdragon), Mali-G76 (Kirin 990), and newer Mali or Immortalis GPUs from Mali-G310, G610 and G710 on.</string>
+    <string name="cpu_phone_firmware_unsupported">This processor lacks ARMv8.1/8.3 instructions (atomics and lrcpc). Phone firmwares (Pura, Mate) will not start, while tablet or PC firmwares such as MatePad Air may still run.</string>
     <string name="linux_4_19_or_newer">Linux 4.19 or newer is needed.</string>
     <string name="not_enough_memory">Not enough memory</string>
     <string name="memory_too_low">At least 6 GB of RAM is needed. On phones with less memory, Android closes Droidmony while HarmonyOS is starting.</string>
@@ -579,6 +580,9 @@
     <string name="wide">Wide</string>
     <string name="widest">Widest</string>
     <string name="full_screen">Full screen</string>
+    <string name="display_size">Size of texts and symbols</string>
+    <string name="small">Small</string>
+    <string name="large">Large</string>
     <string name="also_beside_the_camera">Also beside the camera</string>
     <string name="camera_cutout">Camera cutout</string>
     <string name="cutout_auto">Phone</string>
@@ -591,6 +595,10 @@
     <string name="as_the_model">As the model</string>
     <string name="bright_parts_of_photos_and">Bright parts of photos and films shine (on trial)</string>
     <string name="keep_the_screen_on">Keep the screen on</string>
+    <string name="web_pages">Web pages</string>
+    <string name="web_pages_note">For trying, if web pages in HarmonyOS stay black or look wrong. Counts from the next start.</string>
+    <string name="draw_with">Draw with</string>
+    <string name="as_harmonyos_has_it">Automatic</string>
     <string name="pip_short">PiP</string>
     <string name="picture_in_picture">Picture-in-picture</string>
     <string name="devices">Devices</string>
@@ -610,6 +618,8 @@
     <string name="deeper">Deeper</string>
     <string name="parameters">Parameters</string>
     <string name="the_original_of_a_changed">The original of a changed file is kept</string>
+    <string name="mali_compatibility_mode">Mali compatibility mode</string>
+    <string name="mali_compatibility_mode_note">Only for a phone on which HarmonyOS does not start or the picture stops. Counts from the next start.</string>
     <string name="developer_mode">Developer mode</string>
     <string name="from_the_next_start">From the next start</string>
     <string name="huaweis_own_recovery_restart_factory">HUAWEI\'s own recovery: restart, factory reset.</string>
@@ -711,8 +721,6 @@
 
     <!-- ==== Over HarmonyOS' screen: menu, keyboard, upgrade, failure, sleep ==== -->
 
-    <string name="network_menu">Network</string>
-    <string name="off_menu">Off</string>
     <string name="all_about_this_container">All about this container</string>
     <string name="apps_files_system">Apps, files, system</string>
     <string name="switch_harmonyos_off">Switch HarmonyOS off?</string>
@@ -741,6 +749,8 @@
         <item quantity="other">Begins in %1$s seconds</item>
     </plurals>
     <string name="harmonyos_could_not_be_started">HarmonyOS could not be started</string>
+    <string name="harmonyos_was_ended_twice">HarmonyOS was ended twice</string>
+    <string name="android_has_probably_ended_it">Android has probably ended HarmonyOS because it runs many programs, so it was not started again. Lift the “Limit on processes” in Droidmony\'s settings, then try again.</string>
     <string name="the_gpu_cannot_be_used">HarmonyOS cannot draw its screen, because the GPU driver does not support the GPU of the phone. A newer Droidmony may support it.</string>
     <!-- %1$s: maker and name of the chip -->
     <string name="the_gpu_driver_does_not">The GPU driver in Droidmony does not support the GPU of the %1$s.</string>
@@ -787,6 +797,7 @@
     <string name="no_permissions_requested">No special permissions requested</string>
     <string name="grant_acl_permissions">Grant declared ACL permissions</string>
     <string name="grant_acl_permissions_note">Turn off to grant normal permissions only when Droidmony signs this package.</string>
+    <string name="signed_by_droidmony_it_is_another">HarmonyOS takes a package signed by Droidmony for another app. It cannot update an installed app that has its original signature.</string>
     <string name="too_many_entries_in_app">Too many packages inside the .app archive</string>
     <!-- %1$s: comma-separated filenames of skipped modules -->
     <string name="skipped_modules_for_other_devices">Skipped modules for other devices: %1$s</string>
@@ -807,7 +818,12 @@
     <string name="this_name_is_reserved">%1$s is the name of Droidmony\'s own app</string>
     <string name="there_is_already_one">There is already something with this name</string>
     <string name="sync_hotspot">Sync personal hotspot (Shizuku)</string>
+    <string name="sync_hotspot_config">Sync hotspot settings both ways</string>
+    <string name="sync_hotspot_config_note">Changing the name, password or band here also changes the Android hotspot. A restart disconnects clients. Android takes priority on startup and if both sides change. HarmonyOS can show and keep the password even after sync is off.</string>
     <string name="sync_hotspot_note">Allow this container to control the Android hotspot and see connected devices’ names, IP addresses and MAC addresses when available. Android keeps its hotspot settings. Turning it off disconnects clients.</string>
     <string name="memory_protection">Background memory protection</string>
     <string name="memory_protection_note">Reaps idle non-card HarmonyOS processes through aa force-stop when memory runs low or swap nears the limit. Protects foreground, locked, persistent and recently started processes, and backs off when trimming does not help.</string>
+    <string name="external_display">External display</string>
+    <string name="external_display_shows_second">While one is connected, HarmonyOS shows its second screen there</string>
+    <string name="the_screen_did_not_turn">The screen did not turn on its side. Rotate the device to landscape or enable auto-rotate, then try again.</string>
 </resources>

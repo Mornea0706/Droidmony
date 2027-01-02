@@ -1,67 +1,34 @@
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
-index aad56a3..f8f2e83 100644
+index aad56a3..97690d6 100644
 --- a/src/panfrost/lib/kmod/kbase_kmod.c
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -1556,21 +1556,7 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
-          .stream_fd = -1,
-       },
-    };
--   struct base_kcpu_command commands[2] = {
--      {
--         .type = BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION,
--         .info.cqs_wait_operation = {
+@@ -1560,8 +1560,7 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
+       {
+          .type = BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION,
+          .info.cqs_wait_operation = {
 -            .objs = (uintptr_t)waits,
 -            .nr_objs = count,
--         },
--      },
--      {
--         .type = BASE_KCPU_COMMAND_TYPE_FENCE_SIGNAL,
--         .info.fence = {
--            .fence = (uintptr_t)&fence,
--         },
--      },
--   };
-+   struct base_kcpu_command commands[ARRAY_SIZE(waits) + 1] = {0};
- 
-    if (!kbase_dev->is_csf) {
-       errno = ENOTSUP;
-@@ -1593,7 +1579,26 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
-          .operation = BASEP_CQS_WAIT_OPERATION_GT,
-          .data_type = BASEP_CQS_DATA_TYPE_U64,
-       };
-+      /* msh: one wait per command, never several. When a fence is not
-+       * signalled within 2 s, Arm's driver writes every waiting command into
-+       * a buffer of 256 bytes, with snprintf() and no check of what is left
-+       * (kbasep_csf_sync_kcpu_debugfs_print_queue). One wait takes up to 141
-+       * of them, three take 359: the kernel then stops. The KCPU queue is
-+       * worked off in order, so the fence still comes after all of them. */
-+      commands[i] = (struct base_kcpu_command){
-+         .type = BASE_KCPU_COMMAND_TYPE_CQS_WAIT_OPERATION,
-+         .info.cqs_wait_operation = {
-+            .objs = (uintptr_t)&waits[i],
 +            .nr_objs = 1,
-+         },
-+      };
-    }
-+   commands[count] = (struct base_kcpu_command){
-+      .type = BASE_KCPU_COMMAND_TYPE_FENCE_SIGNAL,
-+      .info.fence = {
-+         .fence = (uintptr_t)&fence,
-+      },
-+   };
- 
-    simple_mtx_lock(&kbase_dev->kcpu_export.lock);
-    if (!kbase_dev->kcpu_export.valid) {
-@@ -1606,7 +1611,7 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
-       kbase_dev->kcpu_export.valid = true;
-    }
- 
+          },
+       },
+       {
+@@ -1609,6 +1608,13 @@ kbase_kmod_csf_export_cqs64_fence(struct pan_kmod_dev *dev,
 -   for (unsigned i = count ? 0 : 1; i < 2; i++) {
++   /* Keep waits on the same ordered queue. Only enqueue the signal
++    * after every individual wait has been accepted (also for zero waits).
++    * Based on the workaround discussed in Droidmony issue 95. */
 +   for (unsigned i = 0; i <= count; i++) {
++      const bool signal = i == count;
++      if (!signal)
++         commands[0].info.cqs_wait_operation.objs = (uintptr_t)&waits[i];
++
        struct kbase_ioctl_kcpu_queue_enqueue enqueue = {
-          .addr = (uintptr_t)&commands[i],
+-         .addr = (uintptr_t)&commands[i],
++         .addr = (uintptr_t)&commands[signal ? 1 : 0],
           .nr_commands = 1,
-@@ -2528,6 +2533,8 @@ kbase_kmod_bo_import_host(struct pan_kmod_dev *dev, void *host_ptr,
+          .id = kbase_dev->kcpu_export.id,
+       };
+@@ -2528,6 +2534,8 @@ kbase_kmod_bo_import_host(struct pan_kmod_dev *dev, void *host_ptr,
     return &kbase_bo->base;
  }
  
@@ -70,7 +37,7 @@ index aad56a3..f8f2e83 100644
  static struct pan_kmod_bo *
  kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
                           struct pan_kmod_vm *exclusive_vm, int fd,
-@@ -2558,6 +2565,13 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
+@@ -2558,6 +2566,13 @@ kbase_kmod_import_dmabuf(struct pan_kmod_dev *dev,
     if (kmod_flags & PAN_KMOD_BO_FLAG_WB_MMAP)
        import_flags |= BASE_MEM_CACHED_CPU;
  
@@ -217,7 +184,7 @@ index 64b7169..502c873 100644
 diff --git a/src/panfrost/lib/kmod/kbase_kmod.c b/src/panfrost/lib/kmod/kbase_kmod.c
 --- a/src/panfrost/lib/kmod/kbase_kmod.c
 +++ b/src/panfrost/lib/kmod/kbase_kmod.c
-@@ -2999,7 +2999,31 @@
+@@ -3000,7 +3000,31 @@
     uint32_t path = p_atomic_read(&kbase_dev->mem_alloc_path);
     bool done = false;
  

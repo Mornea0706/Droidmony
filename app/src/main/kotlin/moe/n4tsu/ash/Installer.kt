@@ -69,7 +69,7 @@ object Installer {
     fun wipe(f: File) { var bad: IOException? = null; if (!link(f) && f.isDirectory) { try { enter(f) } catch (e: ErrnoException) { }; f.listFiles()?.forEach { try { wipe(it) } catch (e: IOException) { bad = bad ?: e } } }; if (!f.delete() && (f.exists() || link(f))) throw bad ?: IOException("cannot delete ${f.name}") }
 
     /** What an interrupted creation or removal has left: folders that never became a device, or no longer are one. */
-    fun tidy(c: Context) { if (jobs.any { it.running }) return; LanDrop.tidy(c); c.cacheDir.listFiles()?.filter { it.name.startsWith("msh-") && it.name.endsWith(".tar") }?.forEach { it.delete() }; val rest = c.filesDir.listFiles()?.filter { it.name.startsWith("part.") || it.name.startsWith("gone.") } ?: return; if (rest.isNotEmpty()) worker.execute { rest.forEach { try { wipe(it) } catch (e: IOException) { } } } }
+    fun tidy(c: Context) { if (jobs.any { it.running }) return; val appCtx = c.applicationContext; LanDrop.tidy(appCtx); c.cacheDir.listFiles()?.filter { it.name.startsWith("msh-") && it.name.endsWith(".tar") }?.forEach { it.delete() }; val rest = c.filesDir.listFiles()?.filter { it.name.startsWith("part.") || it.name.startsWith("gone.") } ?: emptyList(); worker.execute { FirmwareStore.tidy(appCtx); rest.forEach { try { wipe(it) } catch (e: IOException) { } } } }
 
     /**
      * A new container out of an update package. The package is read once from front to back, from the server or the file, and never stored: each image lies on the phone only until its files are taken out,
@@ -154,10 +154,10 @@ object Installer {
         return go(j, { if (part.exists()) wipe(part) }) {
             at(0); val source = Store.folder(c, base.id); val mine = Store.folder(c, from.id)
             if (data && Store.running().containsKey(from.id)) throw IOException(say(R.string.switch_the_device_off_first))
-            val root = File(part, "root"); if (!root.mkdirs()) throw IOException("$root")
-            if (data) Chip.copyForData(File(mine, "root"), root) { chip, dev -> copy(chip, dev) }
             if (!File(source, "root/system/bin/init").exists()) throw IOException(say(R.string.the_system_to_build_on))
             val need = (if (data) size(c, File(mine, "root/data")) else 0L) + (400L shl 20); if (free(c) < need) throw IOException(say(R.string.not_enough_space_needed, Meter.size(need)))
+            val root = File(part, "root"); if (!root.mkdirs()) throw IOException("$root")
+            if (data) Chip.copyForData(File(mine, "root"), root) { chip, dev -> copy(chip, dev) }
             Os.symlink(File(source, "root").path, File(part, "base").path)
             at(1); val copies = ArrayList<String>(); var links = 0
             fun lay(path: String) { val dir = File(source, if (path.isEmpty()) "root" else "root/$path"); val to = if (path.isEmpty()) root else File(root, path); if (path.isNotEmpty() && !to.isDirectory && !to.mkdirs()) throw IOException("$to")
@@ -182,7 +182,7 @@ object Installer {
     /** Takes a device away, all of it. The page has asked before; a device others are built on, and the two old ones, stay. */
     fun remove(c: Context, d: Device, say: Say): Job { val id = d.id
         return go(Job(d.name, null, listOf(say(R.string.deleting)))) { if (Fleet.users(id, Store.all(c)).isNotEmpty()) throw IOException(say(R.string.other_containers_use_this_system)); if (Store.running().containsKey(id)) throw IOException(say(R.string.switch_it_off_first))
-            at(0, d.name); val gone = File(c.filesDir, "gone.$id." + System.currentTimeMillis()); if (!Store.folder(c, id).renameTo(gone)) throw IOException(id); Store.confFile(c, id).delete(); Store.parameters(c, id).delete(); Store.picture(c, id).delete(); Tree(c, id).forget(); Notices.forget(c, id); wipe(gone) } }
+            at(0, d.name); val gone = File(c.filesDir, "gone.$id." + System.currentTimeMillis()); if (!Store.folder(c, id).renameTo(gone)) throw IOException(id); Store.confFile(c, id).delete(); Store.parameters(c, id).delete(); Store.picture(c, id).delete(); Store.forget(id); Tree(c, id).forget(); Notices.forget(c, id); wipe(gone) } }
 
     // ---- apps ----
     private const val MAX_APP_ENTRIES = 200; private const val KEEP_FREE_BYTES = 512L shl 20

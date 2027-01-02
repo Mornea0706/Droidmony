@@ -24,6 +24,7 @@
     <string name="free_space">可用空间</string>
     <string name="needs">%1$s（需要：至少%2$s）</string>
     <string name="only_adreno_and_mali_are_supported">只有Adreno（Snapdragon）、Mali-G76（麒麟990）以及Mali-G310、G610、G710及更新的Mali、Immortalis GPU才能显示HarmonyOS的画面。</string>
+    <string name="cpu_phone_firmware_unsupported">此处理器缺少ARMv8.1/8.3指令（atomics与lrcpc），手机固件（Pura、Mate）无法启动；但MatePad Air等平板或电脑固件仍可尝试运行。</string>
     <string name="linux_4_19_or_newer">需要4.19或更高版本的内核。</string>
     <string name="not_enough_memory">内存不足</string>
     <string name="memory_too_low">至少需要6 GB内存。内存低于此容量的设备在启动HarmonyOS时会被Android强制结束。</string>
@@ -530,6 +531,9 @@
     <string name="wide">较大</string>
     <string name="widest">最大</string>
     <string name="full_screen">全屏</string>
+    <string name="display_size">文字和图标大小</string>
+    <string name="small">较小</string>
+    <string name="large">较大</string>
     <string name="also_beside_the_camera">摄像头开孔周围也用于显示</string>
     <string name="camera_cutout">屏幕挖孔</string>
     <string name="cutout_auto">跟随手机</string>
@@ -542,6 +546,10 @@
     <string name="as_the_model">机型默认</string>
     <string name="bright_parts_of_photos_and">以真实亮度显示照片和视频的高光部分（试验中）</string>
     <string name="keep_the_screen_on">保持屏幕常亮</string>
+    <string name="web_pages">网页</string>
+    <string name="web_pages_note">如果HarmonyOS中的网页一直黑屏或显示异常，可以试着更改。下次启动时生效。</string>
+    <string name="draw_with">绘制方式</string>
+    <string name="as_harmonyos_has_it">自动</string>
     <string name="pip_short">画中画</string>
     <string name="picture_in_picture">画中画</string>
     <string name="devices">相机、麦克风、音量</string>
@@ -560,6 +568,8 @@
     <string name="deeper">高级</string>
     <string name="parameters">系统参数</string>
     <string name="the_original_of_a_changed">修改过的文件会保留原件</string>
+    <string name="mali_compatibility_mode">Mali兼容模式</string>
+    <string name="mali_compatibility_mode_note">仅在HarmonyOS无法启动或画面停住时开启。下次启动时生效。</string>
     <string name="developer_mode">开发者模式</string>
     <string name="from_the_next_start">从下次启动起</string>
     <string name="huaweis_own_recovery_restart_factory">打开HUAWEI原装的恢复模式，可以重启或恢复出厂设置。</string>
@@ -656,8 +666,6 @@
 
     <!-- ==== Over HarmonyOS' screen: menu, keyboard, upgrade, failure, sleep ==== -->
 
-    <string name="network_menu">HarmonyOS中显示的网络</string>
-    <string name="off_menu">无服务</string>
     <string name="all_about_this_container">容器详情</string>
     <string name="apps_files_system">应用、文件、系统编辑</string>
     <string name="switch_harmonyos_off">要关闭HarmonyOS吗？</string>
@@ -679,6 +687,8 @@
         <item quantity="other">%1$s秒后开始</item>
     </plurals>
     <string name="harmonyos_could_not_be_started">无法启动HarmonyOS</string>
+    <string name="harmonyos_was_ended_twice">HarmonyOS连续两次被结束</string>
+    <string name="android_has_probably_ended_it">可能是因为进程数较多，Android结束了HarmonyOS，因此没有再次启动。请在Droidmony的设置中解除“进程数限制”，然后重试。</string>
     <string name="the_gpu_cannot_be_used">GPU驱动不支持手机的GPU，因此无法显示HarmonyOS的画面。新版Droidmony可能会支持。</string>
     <string name="the_gpu_driver_does_not">Droidmony自带的GPU驱动不支持%1$s的GPU。</string>
     <string name="a_needed_program_keeps_ending">HarmonyOS启动所需的程序异常退出，因此已停止启动。应用和数据仍完整保留。\n\n如果每次都这样，请在容器的“日志”页面保存全部日志，并在GitHub上报告。</string>
@@ -717,6 +727,7 @@
     <string name="no_permissions_requested">未请求额外权限</string>
     <string name="grant_acl_permissions">授予包内声明的 ACL 权限</string>
     <string name="grant_acl_permissions_note">关闭后，本机签名时仅授予普通权限。</string>
+    <string name="signed_by_droidmony_it_is_another">HarmonyOS会把由Droidmony签名的HAP视为另一个应用，因此无法更新已安装的原签名应用。</string>
     <string name="too_many_entries_in_app">.app 包内模块过多</string>
     <string name="skipped_modules_for_other_devices">已跳过其他设备的模块：%1$s</string>
     <string name="no_module_runs_on_this_device">这些包中没有适用于此设备（%1$s）的模块。</string>
@@ -735,7 +746,12 @@
     <string name="this_name_is_reserved">%1$s是Droidmony自身应用的名称</string>
     <string name="there_is_already_one">已存在同名项目</string>
     <string name="sync_hotspot">同步个人热点（Shizuku）</string>
+    <string name="sync_hotspot_config">双向同步热点配置</string>
+    <string name="sync_hotspot_config_note">在鸿蒙中修改名称、密码或频段也会更改 Android 热点。热点重启会断开已连接的设备。启动时或两边同时修改时以 Android 为准。鸿蒙可显示并保存密码，关闭同步后仍会保留。</string>
     <string name="sync_hotspot_note">允许此容器开关 Android 的真实热点，并在可用时查看已连接设备的名称、IP 地址和 MAC 地址。热点配置沿用 Android 设置。关闭热点将断开已连接的设备。</string>
     <string name="memory_protection">后台内存保护</string>
     <string name="memory_protection_note">在可用内存偏低或交换区逼近上限时，通过鸿蒙 aa force-stop 分批回收闲置的非卡片进程。保护前台、锁定卡片、持久进程与新启动进程，清理无效时自动延长冷却。</string>
+    <string name="external_display">外接显示器</string>
+    <string name="external_display_shows_second">连接期间，在上面显示HarmonyOS的第二块屏幕</string>
+    <string name="the_screen_did_not_turn">屏幕没有转为横屏。请将设备旋转到横屏或开启自动旋转后重试。</string>
 </resources>

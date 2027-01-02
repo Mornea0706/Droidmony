@@ -12,6 +12,8 @@ class Tests {
         assertEquals(mapOf("PANVK_KBASE_TILER_IR" to "0"), Graphics.environment("Tensor G4", true) { error("not an Adreno") })
         assertTrue(Graphics.environment("Tensor G4", false) { -1 }.isEmpty())
         assertTrue(Graphics.environment("Tensor G2", true) { -1 }.isEmpty())
+        assertEquals(mapOf("PANVK_KBASE_TILER_IR" to "0"), Graphics.environment("MT6991", true, true) { error("not an Adreno") })
+        assertTrue(Graphics.environment("SM8750", false, true) { -1 }.isEmpty())
         assertTrue(Graphics.environment("unknown", false) { -1 }.isEmpty())
         assertTrue(Graphics.environment("SM8550", false) { 0 }.isEmpty())
         assertEquals(mapOf("FD_DEV_FEATURES" to "enable_tp_ubwc_flag_hint=1"), Graphics.environment("SM8550", false) { 1 })
@@ -128,6 +130,12 @@ class Tests {
     @Test fun startup() { val s = Startup(); assertNull(s.load); val log = waits("samgr.ready", "wms.ready", "launcher.ready", "bms.main.bundles.ready") + begins("samgr", "render_service", "foundation") + reaches("samgr.ready") + reaches("bootanimation.ready")
         for (c in log.chunked(37)) s.feed(c); s.feed(""); assertEquals(Load(s.load!!.part, "foundation", 3, 1, 4), s.load); assertTrue(s.load!!.part in .1f..0.3f); s.feed(ends("render_service", "signal : 11") + ends("foundation", "signal : 9") + ends("appspawn", "code : 0") + ends("rgm_engine", "code : 1").repeat(9)); assertNull(s.fault); s.feed(begins("render_service") + ends("render_service", "signal : 11")); s.feed("")
         val f = s.fault!!; assertEquals(Fault.Kind.CRASH, f.kind); assertEquals("render_service", f.program); assertEquals("signal 11", f.how) }
+    @Test fun growing() {
+        val g = Growing(); g.skip(100, 7); assertEquals(100, g.from(100, 7)); assertEquals(emptyList(), g.errors)
+        assertEquals("info\nerr", g.feed("info\nerr")); assertEquals(emptyList(), g.errors); assertEquals(108, g.from(200, 7)); assertEquals("error: a\nerror: b", g.feed("or: a\nerror: b")); assertEquals(listOf("error: a", "error: b"), g.errors)
+        g.feed(" and c\nerror: a\n"); assertEquals(listOf("error: a", "error: b and c"), g.errors); g.feed((1..40).joinToString("") { "error: $it\n" }); assertEquals(listOf("error: 39", "error: 40"), g.errors.takeLast(2)); assertEquals(16, g.errors.size)
+        g.feed("half"); assertEquals(0, g.from(5, 7)); g.feed("error: new\n"); assertEquals("error: new", g.errors.last()); assertEquals(11, g.from(11, 7)); assertEquals(0, g.from(500, 8)); g.skip(3, 8); assertEquals(emptyList(), g.errors)
+    }
     @Test fun startupUp() { val s = Startup(); s.feed(waits("launcher.ready") + begins("render_service") + reaches("launcher.ready") + ends("render_service", "signal : 6").repeat(5)); s.feed(""); assertTrue(s.up); s.driver("TU: error: x: device (chip_id = 1, gpu_id = 2) is unsupported"); s.over(1, false, listOf("x")); assertNull(s.fault); assertEquals(.99f, s.load!!.part) }
     @Test fun startupFaults() { fun of(x: Startup.() -> Unit) = Startup().also { it.x() }.fault
         assertEquals(Fault.Kind.KILLED, of { feed(ends("samgr", "signal : 9").repeat(3)); feed("") }!!.kind); assertNull(of { feed(ends("samgr", "signal : 9").repeat(2)); feed("") })
@@ -180,6 +188,11 @@ class Tests {
     @Test fun looks() { for (l in Look.all) { var last = -1.0; for (i in 0..100) { val c = l.apply(i / 100.0, i / 100.0, i / 100.0, 1.0); val y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; assertTrue(y >= last - 1e-9, "${l.id}: grey $i goes down"); last = y; assertTrue(c.all { it in 0.0..1.0 }); assertTrue(abs(c[0] - c[2]) < 0.04, "${l.id}: grey $i has a colour") } }
         val o = Look.of("off"); val c = o.apply(0.2, 0.5, 0.8, 1.0); assertTrue(abs(c[0] - 0.2) < 1e-6 && abs(c[1] - 0.5) < 1e-6 && abs(c[2] - 0.8) < 1e-6); val v = Look.of("vivid"); val a = v.apply(0.45, 0.5, 0.6, 1.0); assertTrue(a[2] - a[0] > 0.15); val z = v.apply(0.45, 0.5, 0.6, 0.0); assertTrue(abs(z[0] - 0.45) < 1e-9); assertEquals(17 * 17 * 17 * 4, v.table(1.0).size) }
 
+    @Test fun killedTwice() {
+        val e = Phantom.Ends(); assertFalse(e.twice(0, 137, true)); assertTrue(e.twice(180_000, 137, true)); assertFalse(e.twice(181_000, 137, true)); assertFalse(e.twice(400_000, 137, true)); assertTrue(e.twice(401_000, 137, true))
+        for (other in listOf(42, 43, 0, 1, 139, -1)) { assertFalse(e.twice(500_000, 137, true)); assertFalse(e.twice(501_000, other, true)); assertFalse(e.twice(502_000, 137, true)); assertFalse(e.twice(503_000, other, true)) }
+        assertFalse(e.twice(600_000, 137, false)); assertFalse(e.twice(601_000, 137, false)); assertFalse(e.twice(602_000, 137, true))
+    }
     @Test fun adoptsBoth() {
         val t = "device.serial=DRMYAAAA\ndevice.name=Mine\npc.device.serial=DRMYBBBB\npc.device.name=Desk\nsystem=pc\npc.size=500\ncamera.on=0\n"
         val a = Fleet.adopt(t, "phone", "P"); val b = Fleet.adopt(t, "pc", "C")
@@ -188,10 +201,22 @@ class Tests {
         val n = Fleet.beside(Device("msh-pc", b), "Third"); assertEquals("msh-pc", n[Settings.BASE]); assertNotEquals("DRMYBBBB", n[Identity.SERIAL]); assertEquals("", n["device.name"]); assertTrue(n.pc)
         assertEquals("msh-pc", Fleet.beside(Device("d1", n), "Fourth")[Settings.BASE]); assertEquals("d2", Fleet.fresh(listOf("msh", "d1", "d3"))); assertFalse(Fleet.valid("../x"))
     }
+    @Test fun corners() { val r = "const.product.real_device_radius"; assertEquals("36.8", Panel.corner(147, 640)); assertEquals("", Panel.corner(0, 640))
+        assertEquals("$r=36.8\n", Identity.first("$r=44.4\n", Settings(), corner = "36.8")); assertEquals("$r=20\n", Identity.first("$r=44.4\n", Settings(), listOf(r to "20"), corner = "36.8"))
+        for (x in listOf("$r=26.25,23.1\n", "")) assertEquals("", Identity.first(x, Settings(), corner = "36.8")); assertEquals("", Identity.first("$r=44.4\n", Settings())) }
+    @Test fun monitorScale() { val m = "const.settings.extend_display_function_list"; assertEquals("$m=7\n", Identity.first("$m=3\n", Settings())); assertEquals("$m=7\n", Identity.first("$m=7\n", Settings())); assertEquals("$m=3\n", Identity.first("$m=3\n", Settings(), listOf(m to "3"))) }
+    @Test fun phoneSizes() {
+        for ((w, dpi) in listOf(720 to 320, 1080 to 480, 1220 to 542, 1440 to 640, 1600 to 640)) assertEquals(dpi, Panel.phoneDpi(w, "normal"))
+        assertEquals(Panel.phoneDpi(1080, "normal"), Panel.phoneDpi(1080, "")); assertEquals(420, Panel.phoneDpi(1080, "small")); assertEquals(524, Panel.phoneDpi(1080, "large")); assertEquals(561, Panel.phoneDpi(1440, "small")); assertEquals(698, Panel.phoneDpi(1440, "large"))
+    }
     @Test fun layout() {
         assertEquals(Fleet.How.SKIP, Fleet.how("data", true)); assertEquals(Fleet.How.SKIP, Fleet.how("dev", true)); assertEquals(Fleet.How.LINK, Fleet.how("system/lib64", true)); assertEquals(Fleet.How.DESCEND, Fleet.how("system/etc", true))
         assertEquals(Fleet.How.COPY, Fleet.how("sys_prod/etc/param/hw_defaults.para", false)); assertEquals(Fleet.How.LINK, Fleet.how("vendor/lib64", true)); assertEquals(Fleet.How.COPY, Fleet.how(".fake", true)); assertEquals(Fleet.How.LINK, Fleet.how("system/data", true))
         for (p in Fleet.own) if ('/' in p) assertTrue(p.substringBeforeLast('/') in Fleet.own, p)
+    }
+    @Test fun lending() {
+        for (p in listOf("msh/root/system/lib64", "d2/root/vendor", "msh/root/system/data/x")) assertTrue(Fleet.lends(p), p)
+        for (p in listOf("", "msh", "msh/root", "msh/root/dev", "msh/root/dev/msh_tee/key", "msh/root/data/app", "devices/msh.conf", "msh.backup/x/system", "msh/root/system/../dev/msh_tee")) assertFalse(Fleet.lends(p), p)
     }
     @Test fun stages() {
         assertEquals(Stage.INIT, Stage.of(listOf("init"), false, false)); assertEquals(Stage.SERVICES, Stage.of(listOf("init", "samgr"), false, false)); assertEquals(Stage.PICTURE, Stage.of(listOf("render_service"), true, false)); assertEquals(Stage.READY, Stage.of(listOf(), true, true))
@@ -212,6 +237,14 @@ class Tests {
         assertEquals(6, Meter.soldRamGb(5_600_000_000L)); assertTrue(Meter.ramSupported(5_600_000_000L))
         assertEquals(8, Meter.soldRamGb(7_500_000_000L)); assertTrue(Meter.ramSupported(7_500_000_000L))
         assertEquals(12, Meter.soldRamGb(11_500_000_000L)); assertEquals(32, Meter.soldRamGb(30_000_000_000L))
+    }
+    @Test fun webConfig() {
+        val v = "<enableVulkan>true</enableVulkan>"; val firmware = "<?xml version=\"1.0\"?>\n<!-- <initConfig> -->\n<WEB>\n  <initConfig>\n    <settingConfig/>\n  </initConfig>\n</WEB>\n"
+        for (was in listOf(firmware, "<WEB><!--x--></WEB>", "<WEB><initConfig></initConfig><deleteArgsConfig><a/></deleteArgsConfig></WEB>", "", "no xml", "<WEB/>")) {
+            val a = ArkWeb.config(was, "vulkan"); val b = ArkWeb.config(a, "gles"); assertEquals(was, ArkWeb.config(was, "auto")); assertEquals(a, ArkWeb.config(a, "vulkan")); assertEquals(a, ArkWeb.config(b, "vulkan")); assertEquals(was, ArkWeb.config(a, "auto")); assertEquals(was, ArkWeb.config(b, "")) }
+        assertTrue("  <initConfig><!--droidmony--><enableVulkanConfig>$v" in ArkWeb.config(firmware, "vulkan")); assertTrue("<WEB><!--droidmony--><deleteArgsConfig><enableVulkanConfig>$v" in ArkWeb.config(firmware, "gles"))
+        val two = ArkWeb.config("<WEB><initConfig></initConfig><deleteArgsConfig><a/></deleteArgsConfig></WEB>", "gles"); assertEquals(1, Regex("<deleteArgsConfig>").findAll(two).count()); assertTrue(v in two)
+        assertTrue(ArkWeb.config("", "vulkan").let { "<WEB><!--droidmony--><initConfig><enableVulkanConfig>$v</enableVulkanConfig></initConfig><!--/droidmony-->" in it && it.endsWith("</WEB>\n") }); assertEquals("no xml", ArkWeb.config("no xml", "gles"))
     }
     @Test fun link() {
         val s = Settings(); val real = "state=5\nsim=44010\nsimname=A\nnet=44010\nnetname=A\nlevel=3\ntype=13\nzone=32400\n"
@@ -436,11 +469,12 @@ class Tests {
         val corner = Cutout(24, 24, 60, 60)
         assertEquals(corner, Panel.cutout("auto", 1080, Cutout(0, 0, 96, 96), corner))
         assertEquals(asHole, Panel.cutout("auto", 1220, topRect, null))
-        // a strip as high as the status bar: the hole is where the status bar's contents are
+        // a strip as high as the status bar (Xiaomi 14 Ultra): the hole is where the status bar's contents are
         val strip = Cutout(678, 0, 84, 168)
         assertEquals(Cutout(678, 51, 84, 84), Panel.cutout("auto", 1440, strip, strip, 93)); assertEquals(Cutout(678, 51, 84, 84), Panel.cutout("center", 1440, strip, strip, 93))
         assertEquals(Cutout(678, 84, 84, 84), Panel.cutout("auto", 1440, strip, strip, 900)); assertEquals(Cutout(678, 1, 84, 84), Panel.cutout("auto", 1440, strip, strip, 5))
-        assertEquals(Cutout(508, 30, 64, 64), Panel.cutout("auto", 1080, Cutout(508, 0, 64, 111), Cutout(508, 0, 64, 111), 62))
+        assertEquals(Cutout(508, 30, 64, 64), Panel.cutout("auto", 1080, Cutout(508, 0, 64, 111), Cutout(508, 0, 64, 111), 62)) // Galaxy S26
+        // a hole that is named exactly, and a notch, stay as they are
         assertEquals(realHole, Panel.cutout("auto", 1220, topRect, realHole, 40)); val notch = Cutout(460, 0, 300, 98); assertEquals(notch, Panel.cutout("auto", 1220, notch, null, 40))
 
         // OEM physical hole rectangle ("left,top:right,bottom"): parsed strictly, replaces screen-width ratio on strips without margins
@@ -500,10 +534,6 @@ class Tests {
             Panel.applyCutout(xmlSelfClosing, null)
         )
     }
-
-    @Test fun corners() { val r = "const.product.real_device_radius"; assertEquals("36.8", Panel.corner(147, 640)); assertEquals("", Panel.corner(0, 640))
-        assertEquals("$r=36.8\n", Identity.first("$r=44.4\n", Settings(), corner = "36.8")); assertEquals("$r=20\n", Identity.first("$r=44.4\n", Settings(), listOf(r to "20"), corner = "36.8"))
-        for (x in listOf("$r=26.25,23.1\n", "")) assertEquals("", Identity.first(x, Settings(), corner = "36.8")); assertEquals("", Identity.first("$r=44.4\n", Settings())) }
 
     @Test fun runtimeOwners() {
         val rt = "/data/app/~~abc/moe.n4tsu.ash-def/lib/arm64/libmsh.so"

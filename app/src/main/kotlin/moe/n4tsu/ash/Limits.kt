@@ -26,7 +26,9 @@ object Limits {
     private fun property(n: String) = try { get?.invoke(null, n) as? String ?: "" } catch (_: Exception) { "" }
     fun developer(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) != 0
     /** What the switch is called on this phone, in its language; null: this phone's settings have none (Android 12 and 13, and some makers'). */
-    fun switchName(c: Context): String? = try { val r = c.createPackageContext("com.android.settings", 0).resources; r.getIdentifier("disable_phantom_process_monitor_title", "string", "com.android.settings").let { if (it != 0) r.getString(it) else null } } catch (_: Exception) { null }
+    fun switchName(c: Context): String? { val l = c.resources.configuration.locales.toLanguageTags(); return (switch?.takeIf { it.first == l } ?: (l to lookUp(c)).also { switch = it }).second }
+    @Volatile private var switch: Pair<String, String?>? = null // the languages and the name in them: loading the settings' texts is slow
+    private fun lookUp(c: Context): String? = try { val r = c.createPackageContext("com.android.settings", 0).resources; r.getIdentifier("disable_phantom_process_monitor_title", "string", "com.android.settings").let { if (it != 0) r.getString(it) else null } } catch (_: Exception) { null }
     /** For a phone without the switch, from a computer: the switch's value, the number itself for Android 12, kept from being set back, and a readback of both. */
     const val ADB = droidmony.Phantom.ADB
     val adbHint = droidmony.Phantom.hint(Build.MANUFACTURER, Build.BRAND)
@@ -55,6 +57,13 @@ object Limits {
     val chip: String = listOf(Build.SOC_MANUFACTURER.replace("QTI", "Qualcomm"), Build.SOC_MODEL).filter { it.isNotBlank() && it != Build.UNKNOWN }.joinToString(" ").ifEmpty { listOf(Build.HARDWARE, Build.BOARD).firstOrNull { it.isNotBlank() && it != Build.UNKNOWN } ?: "" }
     /** An Adreno or a Mali can draw it: the driver of the first is /dev/kgsl-3d0, of the second /dev/mali0. */
     val gpu = java.io.File("/dev/mali0").exists() || Build.SOC_MANUFACTURER.let { it.equals("QTI", true) || it.equals("Qualcomm", true) } || java.io.File("/dev/kgsl-3d0").exists()
+    /** HarmonyOS phone firmwares (Pura / Mate) require ARMv8.1 atomics and ARMv8.3 lrcpc; tablet and PC firmwares run on ARMv8.0. */
+    val cpuPhoneGood: Boolean = try {
+        val sets = java.io.File("/proc/cpuinfo").readLines()
+            .filter { it.startsWith("Features") }
+            .mapNotNull { it.substringAfter(':', "").trim().split(Regex("\\s+")).filter(String::isNotEmpty).toSet().takeIf(Set<String>::isNotEmpty) }
+        sets.isEmpty() || sets.reduce { a, b -> a intersect b }.let { "atomics" in it && "lrcpc" in it }
+    } catch (_: Exception) { true }
     val kernel: String = android.system.Os.uname().release
     /** Linux 4.19: the runtime puts programs at fixed places with MAP_FIXED_NOREPLACE (4.17), and learns of a dead process by pidfd_open, which Qualcomm's 4.19 has. */
     val kernelGood = kernel.split('.', '-').mapNotNull { it.toIntOrNull() }.let { it.size > 1 && (it[0] > 4 || it[0] == 4 && it[1] >= 19) }
