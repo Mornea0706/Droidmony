@@ -418,15 +418,79 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
   static int track; static void ev(java.nio.ByteBuffer o, long t, int type, int code, int v) { o.putLong(t / 1000000000).putLong(t % 1000000000 / 1000).putShort((short) type).putShort((short) code).putInt(v); }
   public void onBackPressed() { key(158); }  // older Androids; the newer ones ask the callback set in onCreate
   /** HarmonyOS' own description of the screen belongs to the phone the ROM was made for: size of things (a phone is 360 units wide) and the place of the camera hole come from this one. */
-  /** HarmonyOS' RoundCornerDisplay looks up <ROG Width Height> by exact panel resolution; without a matching
-   * block it loads no corner bitmaps and retries broken layers every frame. Clone the first ROG for this panel. */
+  /** RCD sizes each layer's dstRect to its PNG's width and left-aligns it: mask PNGs must be as wide as this panel, drawn with this panel's corner circles. */
   void rcdRog() { try {
     File rf = new File(root, "sys_prod/etc/display/RoundCornerDisplay/config.xml"); if (!rf.isFile()) return;
-    android.graphics.Rect b = getWindowManager().getMaximumWindowMetrics().getBounds(); int rw = Math.min(b.width(), b.height()), rh = Math.max(b.width(), b.height());
-    String tag = "Width=\"" + rw + "\" Height=\"" + rh + "\""; String x = new String(java.nio.file.Files.readAllBytes(rf.toPath())); if (x.contains(tag)) return;
-    int a = x.indexOf("<ROG "); int z = a >= 0 ? x.indexOf("</ROG>", a) : -1; int endLcd = x.lastIndexOf("</LCDModel>"); if (z < 0 || endLcd < 0) return; z += "</ROG>".length();
-    String block = x.substring(a, z).replaceFirst("Width=\"\\d+\"\\s+Height=\"\\d+\"", tag); put(rf, x.substring(0, endLcd) + "    " + block + "\n  " + x.substring(endLcd));
+    android.view.WindowMetrics wm = getWindowManager().getMaximumWindowMetrics(); android.graphics.Rect b = wm.getBounds();
+    int rw = Math.min(b.width(), b.height()), rh = Math.max(b.width(), b.height()), rot = rotation() & 3;
+    float[][] cx = new float[2][2], cy = new float[2][2], rr = new float[2][2];
+    for (int i = 0; i < 4; i++) {
+      RoundedCorner c = wm.getWindowInsets().getRoundedCorner(i); if (c == null && getDisplay() != null) c = getDisplay().getRoundedCorner(i);
+      if (c == null || c.getRadius() <= 0) continue;
+      float x = c.getCenter().x, y = c.getCenter().y, px = x, py = y;
+      if (rot == 1) { px = b.height() - y; py = x; } else if (rot == 2) { px = b.width() - x; py = b.height() - y; } else if (rot == 3) { px = y; py = b.width() - x; }
+      int ti = py < rh / 2f ? 0 : 1, li = px < rw / 2f ? 0 : 1; cx[ti][li] = px; cy[ti][li] = py; rr[ti][li] = c.getRadius();
+    }
+    float maxTop = Math.max(rr[0][0], rr[0][1]), maxBot = Math.max(rr[1][0], rr[1][1]); if (maxTop <= 0 && maxBot <= 0) return;
+    int th = Math.max(216, (int) Math.ceil(maxTop) + 8), bh = Math.max(213, (int) Math.ceil(maxBot) + 8);
+    float[] hole = rcdHole(rw);
+    rcdStrip(new File(rf.getParentFile(), "msh_rcd_up.png"), rw, th, cx[0], cy[0], rr[0], 0, true, hole);
+    rcdStrip(new File(rf.getParentFile(), "msh_rcd_down.png"), rw, bh, cx[1], cy[1], rr[1], rh - bh, false, null);
+    String x = new String(java.nio.file.Files.readAllBytes(rf.toPath()));
+    int a = x.indexOf("<ROG "); if (a < 0) return; String src = x.substring(a, x.indexOf("</ROG>", a) + 6);
+    String tagW = "Width=\"" + rw + "\"", tagH = "Height=\"" + rh + "\"", existing = null;
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("<ROG\\b[^>]*>.*?</ROG>", java.util.regex.Pattern.DOTALL).matcher(x);
+    StringBuilder kept = new StringBuilder(); int last = 0;
+    while (m.find()) { String g = m.group(), head = g.substring(0, g.indexOf('>') + 1); if (head.contains(tagW) && head.contains(tagH)) { if (existing == null) existing = g; kept.append(x, last, m.start()); last = m.end(); } }
+    kept.append(x, last, x.length()); String rest = kept.toString(); int endLcd = rest.indexOf("</LCDModel>"); if (endLcd < 0) return;
+    String block = existing != null ? existing : src, head = block.substring(0, block.indexOf('>') + 1);
+    head = head.replaceFirst("Width=\"\\d+\"", "Width=\"" + rw + "\"").replaceFirst("Height=\"\\d+\"", "Height=\"" + rh + "\"");
+    block = head + block.substring(block.indexOf('>') + 1);
+    java.util.regex.Matcher fm = java.util.regex.Pattern.compile("<(LayerUp|LayerDown|LayerHide)\\b[^>]*>").matcher(block); StringBuffer nb = new StringBuffer();
+    while (fm.find()) { String t = fm.group(), nt = t.replaceFirst("Filename=\"[^\"]*\"", t.startsWith("<LayerDown") ? "Filename=\"msh_rcd_down.png\"" : "Filename=\"msh_rcd_up.png\""); fm.appendReplacement(nb, java.util.regex.Matcher.quoteReplacement(nt)); }
+    fm.appendTail(nb);
+    put(rf, rest.substring(0, endLcd) + "        " + nb.toString() + "\n    " + rest.substring(endLcd));
   } catch (Exception e) { } }
+
+  float[] rcdHole(int rw) { try {
+    File f = new File(root, "sys_prod/etc/window/resources/display_manager_config.xml"); if (!f.isFile()) return null;
+    java.util.regex.Matcher m = java.util.regex.Pattern.compile("<cutoutArea>\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s*</cutoutArea>").matcher(Store.read(f));
+    if (m.find()) { float x = Float.parseFloat(m.group(1)), y = Float.parseFloat(m.group(2)), w = Float.parseFloat(m.group(3)); if (w > 0 && w <= rw / 6f) return new float[]{x + w / 2f, y + w, w / 2f}; }
+  } catch (Exception ignored) { } return null; }
+
+  static void rcdStrip(File f, int w, int h, float[] cx, float[] cy, float[] rr, int gy0, boolean top, float[] hole) throws IOException {
+    int[] a = new int[w * h];
+    for (int li = 0; li < 2; li++) if (rr[li] > 0) {
+      boolean left = li == 0; float x = cx[li], y = cy[li], r = rr[li];
+      int x0 = Math.max(0, (int) Math.floor(left ? x - r : x)), x1 = Math.min(w, (int) Math.ceil(left ? x : x + r));
+      int y0 = Math.max(0, (int) Math.floor(top ? y - r : y) - gy0), y1 = Math.min(h, (int) Math.ceil(top ? y : y + r) - gy0);
+      for (int py = y0; py < y1; py++) for (int px = x0; px < x1; px++) {
+        int hit = 0;
+        for (int sy = 0; sy < 8; sy++) for (int sx = 0; sx < 8; sx++) {
+          float gx = px + (sx + 0.5f) / 8f, gy = gy0 + py + (sy + 0.5f) / 8f;
+          if ((left ? gx <= x : gx >= x) && (top ? gy <= y : gy >= y) && (gx - x) * (gx - x) + (gy - y) * (gy - y) > r * r) hit++;
+        }
+        if (hit > 0) a[py * w + px] = Math.round(hit * 255f / 64f);
+      }
+    }
+    if (hole != null) {
+      float hx = hole[0], hy = hole[1], hr = hole[2];
+      int x0 = Math.max(0, (int) Math.floor(hx - hr)), x1 = Math.min(w, (int) Math.ceil(hx + hr));
+      int y0 = Math.max(0, (int) Math.floor(hy - hr)), y1 = Math.min(h, (int) Math.ceil(hy + hr));
+      for (int py = y0; py < y1; py++) for (int px = x0; px < x1; px++) {
+        int hit = 0;
+        for (int sy = 0; sy < 8; sy++) for (int sx = 0; sx < 8; sx++) {
+          float gx = px + (sx + 0.5f) / 8f, gy = gy0 + py + (sy + 0.5f) / 8f;
+          if ((gx - hx) * (gx - hx) + (gy - hy) * (gy - hy) <= hr * hr) hit++;
+        }
+        if (hit > 0) { int v = Math.round(hit * 255f / 64f), i = py * w + px; if (v > a[i]) a[i] = v; }
+      }
+    }
+    int[] argb = new int[w * h]; for (int i = 0; i < argb.length; i++) argb[i] = a[i] << 24;
+    android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(argb, w, h, android.graphics.Bitmap.Config.ARGB_8888);
+    try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, o); }
+    bmp.recycle();
+  }
 
   void screen() throws IOException { File f = new File(root, "sys_prod/etc/window/resources/display_manager_config.xml"), o = new File(base, "display_manager_config.xml"); if (!f.exists()) return; if (!o.exists()) java.nio.file.Files.copy(f.toPath(), o.toPath());
     android.view.WindowMetrics wm = getWindowManager().getMaximumWindowMetrics(); android.graphics.Rect b = wm.getBounds(); int w = Math.min(b.width(), b.height()), h = Math.max(b.width(), b.height());
