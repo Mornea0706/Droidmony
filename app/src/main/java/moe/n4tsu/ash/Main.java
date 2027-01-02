@@ -420,7 +420,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
   /** HarmonyOS' own description of the screen belongs to the phone the ROM was made for: size of things (a phone is 360 units wide) and the place of the camera hole come from this one. */
   /** RCD sizes each layer's dstRect to its PNG's width and left-aligns it: mask PNGs must be as wide as this panel, drawn with this panel's corner circles. */
   void rcdRog() { try {
-    File rf = new File(root, "sys_prod/etc/display/RoundCornerDisplay/config.xml"); if (!rf.isFile()) return;
+    File rf = new File(root, "sys_prod/etc/display/RoundCornerDisplay/config.xml"); if (!rf.isFile() || pc || fold != null) return;
     android.view.WindowMetrics wm = getWindowManager().getMaximumWindowMetrics(); android.graphics.Rect b = wm.getBounds();
     int rw = Math.min(b.width(), b.height()), rh = Math.max(b.width(), b.height()), rot = rotation() & 3;
     float[][] cx = new float[2][2], cy = new float[2][2], rr = new float[2][2];
@@ -455,7 +455,8 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
   float[] rcdHole(int rw) { try {
     File f = new File(root, "sys_prod/etc/window/resources/display_manager_config.xml"); if (!f.isFile()) return null;
     java.util.regex.Matcher m = java.util.regex.Pattern.compile("<cutoutArea>\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s*</cutoutArea>").matcher(Store.read(f));
-    if (m.find()) { float x = Float.parseFloat(m.group(1)), y = Float.parseFloat(m.group(2)), w = Float.parseFloat(m.group(3)); if (w > 0 && w <= rw / 6f) return new float[]{x + w / 2f, y + w, w / 2f}; }
+    if (m.find()) { float x = Float.parseFloat(m.group(1)), y = Float.parseFloat(m.group(2)), w = Float.parseFloat(m.group(3)), h = Float.parseFloat(m.group(4));
+      if (w > 0 && w <= rw / 6f) return new float[]{x + w / 2f, h > w * 1.2f ? y + w : y + h / 2f, w / 2f}; }
   } catch (Exception ignored) { } return null; }
 
   static void rcdStrip(File f, int w, int h, float[] cx, float[] cy, float[] rr, int gy0, boolean top, float[] hole) throws IOException {
