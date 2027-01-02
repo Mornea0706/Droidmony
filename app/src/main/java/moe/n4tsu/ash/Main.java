@@ -417,12 +417,35 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
     if ((before == 0) != (down == 0)) ev(o, t, 1, 0x14a, down == 0 ? 0 : 1); send(o, t); return true; }
   static int track; static void ev(java.nio.ByteBuffer o, long t, int type, int code, int v) { o.putLong(t / 1000000000).putLong(t % 1000000000 / 1000).putShort((short) type).putShort((short) code).putInt(v); }
   public void onBackPressed() { key(158); }  // older Androids; the newer ones ask the callback set in onCreate
-  /** The middle of what stands in Android's status bar: Samsung and Xiaomi have margins in there, so that it is at the height of the camera hole. Without them only if the status bar ends where the cutout does. */
-  Integer statusLine(int width, int bottom) { try { android.content.res.Resources r = createPackageContext("com.android.systemui", 0).getResources(); int h = size(r, "android", "status_bar_height"), a = size(r, "android", "status_bar_camera_top_margin"), b = size(r, "android", "status_bar_camera_bottom_margin");
+  /** The middle of what stands in Android's status bar: Samsung and Xiaomi have margins in there, so that it is at the height of the camera hole. Without them only if the status bar ends where the cutout does; then estimate from its height and the hole width. */
+  Integer statusLine(int bottom, int stripWidth) { try { android.content.res.Resources r = createPackageContext("com.android.systemui", 0).getResources(); int h = size(r, "android", "status_bar_height"), a = size(r, "android", "status_bar_camera_top_margin"), b = size(r, "android", "status_bar_camera_bottom_margin");
       if (a + b == 0) { a = size(r, "com.android.systemui", "status_bar_padding_top"); b = size(r, "com.android.systemui", "status_bar_padding_bottom"); }
       if (!(h > a + b && (a + b > 0 || bottom >= h))) return null;
-      // Without OEM camera margins (a+b==0), the bare status-bar midpoint can sit above the lens; use the panel optical line (~24/360 of width) so cutoutArea, Live Capsule and RCD share the lens center.
-      return a + b > 0 ? (a + h - b) / 2 : Math.round(width * 24f / 360f); } catch (Exception e) { return null; } }
+      return a + b > 0 ? (a + h - b) / 2 : Math.round(bottom * 0.3f + stripWidth / 2f); } catch (Exception e) { return null; } }
+  static java.lang.reflect.Method propGet;
+  static String sysProp(String name) {
+    try {
+      if (propGet == null) propGet = Class.forName("android.os.SystemProperties").getMethod("get", String.class);
+      String v = (String) propGet.invoke(null, name);
+      if (v != null && !v.isEmpty()) return v;
+    } catch (Throwable ignored) { }
+    try {
+      java.lang.Process p = new ProcessBuilder("/system/bin/getprop", name).redirectErrorStream(true).start();
+      String s;
+      try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) { s = br.readLine(); }
+      p.waitFor();
+      return s == null ? "" : s.trim();
+    } catch (Exception e) { return ""; }
+  }
+  /** Physical lens rectangle published by OEMs such as OPlus (`ro.oplus.display.screenhole.positon`, exported_system_prop; ColorOS SystemUI's own status bar reads it). Optional global setting overrides when present. */
+  droidmony.Cutout opticalHole() { try {
+    String settings = null;
+    try { settings = android.provider.Settings.Global.getString(getContentResolver(), "OPLUS_SCREENHOLE_POSITION"); } catch (Throwable ignored) { }
+    for (String s : new String[]{settings, sysProp("ro.oplus.display.screenhole.positon"), sysProp("ro.oppo.screenhole.positon")}) {
+      droidmony.Cutout c = Panel.Companion.parseHoleRegion(s);
+      if (c != null) return c;
+    }
+  } catch (Throwable ignored) { } return null; }
   static int size(android.content.res.Resources r, String of, String name) { int id = r.getIdentifier(name, "dimen", of); return id == 0 ? 0 : r.getDimensionPixelSize(id); }
   /** HarmonyOS' own description of the screen belongs to the phone the ROM was made for: size of things (a phone is 360 units wide) and the place of the camera hole come from this one. */
   /** RCD sizes each layer's dstRect to its PNG's width and left-aligns it: mask PNGs must be as wide as this panel, drawn with this panel's corner circles. */
@@ -519,7 +542,7 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
         if (p != null) { android.graphics.Region in = new android.graphics.Region(); in.setPath(p, new android.graphics.Region(t)); android.graphics.Rect r = in.getBounds();
           if (!r.isEmpty()) path = Panel.Companion.unrotateCutout(new droidmony.Cutout(r.left, r.top, r.width(), r.height()), w, h, rot); }
       }
-      cutout = Panel.Companion.cutout(conf.get(droidmony.Settings.CUTOUT), w, top, path, top == null ? null : statusLine(w, top.getBottom()));
+      cutout = Panel.Companion.cutout(conf.get(droidmony.Settings.CUTOUT), w, top, path, top == null ? null : statusLine(top.getBottom(), top.getWidth()), top != null && fold == null ? opticalHole() : null);
       android.util.Log.i("msh", "camera hole: Android names " + top + ", its outline " + path + ", HarmonyOS gets " + cutout);
     }
     android.util.DisplayMetrics dm = getResources().getDisplayMetrics(); int ppi = Panel.Companion.physicalPpi(dm.xdpi, dm.ydpi, dm.densityDpi);
