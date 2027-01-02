@@ -69,7 +69,7 @@ class MemGuard {
                 }
                 return
             }
-            val emergency = (lastAvailMb in 1..1350) || (lastSwapPct >= 88L)
+            val emergency = (lastAvailMb in 1..1350) || (lastSwapPct >= 86L)
             val cd = if (emergency) minOf(nextCooldownMs, 15_000L) else nextCooldownMs
             if (now - lastTrimAt < cd) return
             lastTrimAt = now
@@ -285,7 +285,7 @@ class MemGuard {
         var reason = "done"
         val used = HashSet<String>()
         val okSwapLine = if (startSwapPct >= 86L) 82L else 77L
-        while (triedN < (if (sawCrit) 24 else 12)) {
+        while (triedN < (if (pauseCards) 4 else if (sawCrit) 24 else 12)) {
             val mi = Store.read(File("/proc/meminfo"))
             val liveAvail = fieldMb(mi, "MemAvailable")
             val liveSf = fieldMb(mi, "SwapFree"); val liveSt = fieldMb(mi, "SwapTotal")
