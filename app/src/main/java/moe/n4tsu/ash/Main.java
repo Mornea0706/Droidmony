@@ -462,9 +462,16 @@ public class Main extends Activity implements SurfaceHolder.Callback, View.OnTou
   float[] rcdHole(int rw) { try {
     File f = new File(root, "sys_prod/etc/window/resources/display_manager_config.xml"); if (!f.isFile()) return null;
     java.util.regex.Matcher m = java.util.regex.Pattern.compile("<cutoutArea>\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)\\s+(\\d+)\\s*</cutoutArea>").matcher(Store.read(f));
-    if (m.find()) { float x = Float.parseFloat(m.group(1)), w = Float.parseFloat(m.group(3));
-      // Huawei's own ROG bitmaps put the lens center at ~22 of HarmonyOS' 360-wide units from the top; cutoutArea's box center is a status-bar midpoint.
-      if (w > 0 && w <= rw / 6f) return new float[]{x + w / 2f, rw * 22f / 360f, w / 2f}; }
+    if (!m.find()) return null;
+    float x = Float.parseFloat(m.group(1)), y = Float.parseFloat(m.group(2)), w = Float.parseFloat(m.group(3)), h = Float.parseFloat(m.group(4));
+    if (w <= 0 || w > rw / 6f) return null;
+    android.content.res.Resources r = createPackageContext("com.android.systemui", 0).getResources();
+    int sbh = size(r, "android", "status_bar_height"), a = size(r, "android", "status_bar_camera_top_margin"), b = size(r, "android", "status_bar_camera_bottom_margin");
+    if (a + b == 0) { a = size(r, "com.android.systemui", "status_bar_padding_top"); b = size(r, "com.android.systemui", "status_bar_padding_bottom"); }
+    float cy = y + h / 2f;
+    // cutoutArea centered on the bare status-bar midpoint means no OEM lens offset was known; use the panel optical center (~24/360 of width) instead.
+    if (a + b == 0 && sbh > 0 && Math.abs(cy - sbh / 2f) <= 1.5f) cy = rw * 24f / 360f;
+    return new float[]{x + w / 2f, cy, w / 2f};
   } catch (Exception ignored) { } return null; }
 
   static void rcdStrip(File f, int w, int h, float[] cx, float[] cy, float[] rr, int gy0, boolean top, float[] hole) throws IOException {
