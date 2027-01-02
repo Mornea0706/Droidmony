@@ -268,7 +268,12 @@ class MemGuard {
             val liveSwap = if (liveSt > 0L) (liveSt - liveSf) * 100L / liveSt else 0L
             val okAvail = liveAvail >= 2900L
             val okSwap = liveSwap <= okSwapLine
-            if ((okAvail && okSwap) || (trigSwap && !trigAvail && okSwap && liveAvail >= 2200L) || (trigAvail && !trigSwap && okAvail)) {
+            val recovered = when {
+                trigAvail && trigSwap -> (liveAvail >= 2900L && liveSwap < 88L) || liveAvail >= 3200L || (okSwap && liveAvail >= 2500L)
+                trigAvail -> okAvail
+                else -> okSwap && liveAvail >= 2300L
+            }
+            if (recovered) {
                 reason = "recovered"
                 break
             }
